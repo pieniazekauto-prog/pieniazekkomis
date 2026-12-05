@@ -93,11 +93,6 @@ def czysta_wartosc_kodu(tekst: str) -> str:
   return czysty if czysty else "Brak"
 
 
-def znacznik_czasu_lsc() -> str:
-  teraz = datetime.now()
-  return f"[{teraz.strftime('%d.%m')}][{teraz.strftime('%H:%M')}]"
-
-
 async def wyslij_log(guild: discord.Guild | None, embed: discord.Embed):
   if not guild or not KANAL_LOGI_ID:
     return
@@ -634,19 +629,17 @@ async def plus_cmd(
   plusy_pracownikow[osoba.id] = plusy_pracownikow.get(osoba.id, 0) + 1
   stan = plusy_pracownikow[osoba.id]
   powod_czysty = czysta_wartosc_kodu(powod)
-  pracownik_czysty = czysta_wartosc_kodu(osoba.display_name)
-  nadajacy_czysty = czysta_wartosc_kodu(interaction.user.display_name)
 
   opis = (
       "👤 **INFORMACJE O PRACOWNIKU**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      f"🪪 · **Pracownik:** `{pracownik_czysty}` ({osoba.mention})\n"
+      f"🪪 · **Pracownik:** {osoba.mention}\n"
       "➕ · **Nadano Plusów:** `1`\n"
       f"⭐ · **Aktualny Stan Plusów:** `{stan}`\n"
       f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** `{znacznik_czasu_lsc()} {nadajacy_czysty}`"
+      f"👑 · **Przyznał:** {interaction.user.mention}"
   )
 
   embed = discord.Embed(
@@ -692,7 +685,6 @@ async def plusy_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
-  nadajacy_czysty = czysta_wartosc_kodu(interaction.user.display_name)
   linie_osob: list[str] = []
   for m in members:
     plusy_pracownikow[m.id] = plusy_pracownikow.get(m.id, 0) + 1
@@ -710,7 +702,7 @@ async def plusy_cmd(
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** `{znacznik_czasu_lsc()} {nadajacy_czysty}`"
+      f"👑 · **Przyznał:** {interaction.user.mention}"
   )
 
   embed = discord.Embed(
@@ -748,19 +740,17 @@ async def minus_cmd(
   minusy_pracownikow[osoba.id] = minusy_pracownikow.get(osoba.id, 0) + 1
   stan = minusy_pracownikow[osoba.id]
   powod_czysty = czysta_wartosc_kodu(powod)
-  pracownik_czysty = czysta_wartosc_kodu(osoba.display_name)
-  nadajacy_czysty = czysta_wartosc_kodu(interaction.user.display_name)
 
   opis = (
       "👤 **INFORMACJE O PRACOWNIKU**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      f"🪪 · **Pracownik:** `{pracownik_czysty}` ({osoba.mention})\n"
+      f"🪪 · **Pracownik:** {osoba.mention}\n"
       "➖ · **Nadano Minusów:** `1`\n"
       f"🔻 · **Aktualny Stan Minusów:** `{stan}`\n"
       f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** `{znacznik_czasu_lsc()} {nadajacy_czysty}`"
+      f"👑 · **Przyznał:** {interaction.user.mention}"
   )
 
   embed = discord.Embed(
@@ -806,7 +796,6 @@ async def minusy_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
-  nadajacy_czysty = czysta_wartosc_kodu(interaction.user.display_name)
   linie_osob: list[str] = []
   for m in members:
     minusy_pracownikow[m.id] = minusy_pracownikow.get(m.id, 0) + 1
@@ -824,7 +813,7 @@ async def minusy_cmd(
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** `{znacznik_czasu_lsc()} {nadajacy_czysty}`"
+      f"👑 · **Przyznał:** {interaction.user.mention}"
   )
 
   embed = discord.Embed(
