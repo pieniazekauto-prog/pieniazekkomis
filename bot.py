@@ -147,7 +147,7 @@ def wyodrebnij_wielu_czlonkow(
 
 
 def czysta_wartosc_kodu(tekst: str) -> str:
-  czysty = tekst.replace("`", "'").replace("\n", " ").strip()
+  czysty = tekst.replace("`", "'").replace("**", "").replace("\n", " ").strip()
   return czysty if czysty else "Brak"
 
 
@@ -490,12 +490,10 @@ class CofnijMinusView(discord.ui.View):
       return
 
     ids_do_cofniecia = self.target_ids
-    if not ids_do_cofniecia and interaction.message:
+    if not ids_do_cofniecia and interaction.message and interaction.message.embeds:
+      tekst_embeda = interaction.message.embeds[0].description or ""
       ids_do_cofniecia = [
-          int(uid)
-          for uid in re.findall(
-              r"<@!?(\d{15,22})>", interaction.message.content or ""
-          )
+          int(uid) for uid in re.findall(r"<@!?(\d{15,22})>", tekst_embeda)
       ]
 
     if not ids_do_cofniecia:
@@ -731,7 +729,59 @@ class PotwierdzZamkniecieTicketuView(discord.ui.View):
     )
 
 
+class PanelRaportuTicketuView(discord.ui.View):
+  """Na raporcie dostępne są Przejmij (Claim) oraz Nazwa (bez Dodaj, Usuń, Zamknij)."""
+
+  def __init__(self):
+    super().__init__(timeout=None)
+
+  @discord.ui.button(
+      label="Przejmij (Claim)",
+      style=discord.ButtonStyle.primary,
+      custom_id="lsc_tt_raport_claim",
+      emoji="🙋‍♂️",
+  )
+  async def claim_raport(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_zarzad(interaction.user):
+      await interaction.response.send_message(
+          "❌ Tylko **Zarząd LSC** może przejąć ticket.", ephemeral=True
+      )
+      return
+
+    button.disabled = True
+    button.label = f"Przejęty: {interaction.user.display_name[:20]}"
+    button.style = discord.ButtonStyle.success
+
+    if interaction.message and interaction.message.embeds:
+      embed = interaction.message.embeds[0].copy()
+      embed.color = KOLOR_LSC_ZIELONY
+      embed.set_footer(
+          text=f"OSLORP • LSC • Przejął: {interaction.user.display_name}"
+      )
+      await interaction.message.edit(embed=embed, view=self)
+    elif interaction.message:
+      await interaction.message.edit(view=self)
+
+    await interaction.response.send_message(
+        f"✅ {interaction.user.mention} przejął ten raport.", ephemeral=False
+    )
+
+  @discord.ui.button(
+      label="Nazwa",
+      style=discord.ButtonStyle.secondary,
+      custom_id="lsc_tt_raport_rename",
+      emoji="✏️",
+  )
+  async def nazwa_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    await interaction.response.send_modal(ZmienNazweTicketuModal())
+
+
 class PanelAkcjiTicketuView(discord.ui.View):
+  """Panel dla skargi oraz kontaktu z Zarządem: Claim, Dodaj, Usuń, Nazwa, Zamknij."""
 
   def __init__(self):
     super().__init__(timeout=None)
@@ -762,7 +812,7 @@ class PanelAkcjiTicketuView(discord.ui.View):
           text=f"OSLORP • LSC • Przejął: {interaction.user.display_name}"
       )
       await interaction.message.edit(embed=embed, view=self)
-    else:
+    elif interaction.message:
       await interaction.message.edit(view=self)
 
     await interaction.response.send_message(
@@ -860,6 +910,7 @@ async def utworz_ticket_lsc(
         "```"
     )
     kolor = KOLOR_LSC_ZIELONY
+    panel_view: discord.ui.View = PanelRaportuTicketuView()
   elif kategoria_key == "skarga":
     prefiks = "skarga"
     tytul = "✦ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE"
@@ -873,6 +924,7 @@ async def utworz_ticket_lsc(
         "> **Dowody SS / Klip:** "
     )
     kolor = KOLOR_LSC_CZERWONY
+    panel_view = PanelAkcjiTicketuView()
   else:
     prefiks = "zarzad"
     tytul = "✦ LSC | OsloRP × KONTAKT ZARZĄD"
@@ -882,8 +934,8 @@ async def utworz_ticket_lsc(
         " LSC.** Zarząd odpowie najszybciej jak to możliwe."
     )
     kolor = KOLOR_LSC_ZLOTO
+    panel_view = PanelAkcjiTicketuView()
 
-  # Dostęp ma wyłącznie osoba otwierająca oraz Zarząd LSC (chyba że ktoś zostanie dodany przez add)
   overwrites: dict[
       discord.Role | discord.Member, discord.PermissionOverwrite
   ] = {
@@ -957,7 +1009,7 @@ async def utworz_ticket_lsc(
   await kanal.send(
       content=f"🔔 <@&{ROL_PING_ZARZAD_ID}> | {interaction.user.mention}",
       embed=embed,
-      view=PanelAkcjiTicketuView(),
+      view=panel_view,
       allowed_mentions=discord.AllowedMentions(
           roles=True, users=True, everyone=False
       ),
@@ -1049,6 +1101,7 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
 async def on_ready():
   bot.add_view(PanelTworzeniaTicketowView())
   bot.add_view(PanelAkcjiTicketuView())
+  bot.add_view(PanelRaportuTicketuView())
   bot.add_view(CofnijMinusView())
 
   print(f"Zalogowano jako {bot.user} (LSC Kadra & Tickety)")
@@ -1103,7 +1156,7 @@ async def plus_cmd(
       f"🪪 · **Pracownik:** {osoba.mention}\n"
       "➕ · **Nadano Plusów:** `1`\n"
       f"⭐ · **Aktualny Stan Plusów:** `{stan}/20`\n"
-      f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"👑 · **Przyznał:** {interaction.user.mention}"
@@ -1116,7 +1169,7 @@ async def plus_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=osoba.mention, embed=embed)
+  await wyslij_do_kanalu_pmp(interaction.guild, content=None, embed=embed)
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
@@ -1176,12 +1229,11 @@ async def plusy_cmd(
     )
     return
 
-  pings = " ".join(m.mention for m in members)
   opis = (
       "👥 **INFORMACJE O PRACOWNIKACH**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       "➕ · **Nadano Plusów:** `1` / osoba\n"
-      f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**\n\n"
       + "\n".join(przyznani)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
@@ -1196,7 +1248,7 @@ async def plusy_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=pings, embed=embed)
+  await wyslij_do_kanalu_pmp(interaction.guild, content=None, embed=embed)
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
@@ -1255,7 +1307,7 @@ async def minus_cmd(
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"🪪 · **Pracownik:** {osoba.mention}\n"
       f"🔻 · **Aktualny Próg Minusów:** `{etykieta}`\n"
-      f"📝 · **Powód Nadania:** `{powod_czysty}`{uwaga_degrad}\n\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**{uwaga_degrad}\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"👑 · **Przyznał:** {interaction.user.mention}"
@@ -1270,7 +1322,7 @@ async def minus_cmd(
 
   await wyslij_do_kanalu_pmp(
       interaction.guild,
-      content=osoba.mention,
+      content=None,
       embed=embed,
       view=CofnijMinusView([osoba.id]),
   )
@@ -1344,11 +1396,10 @@ async def minusy_cmd(
       if ma_trzy_minusy
       else ""
   )
-  pings = " ".join(m.mention for m in members)
   opis = (
       "👥 **INFORMACJE O PRACOWNIKACH**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      f"📝 · **Powód Nadania:** `{powod_czysty}`{uwaga_degrad}\n\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**{uwaga_degrad}\n\n"
       + "\n".join(przyznani)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
@@ -1365,7 +1416,7 @@ async def minusy_cmd(
 
   await wyslij_do_kanalu_pmp(
       interaction.guild,
-      content=pings,
+      content=None,
       embed=embed,
       view=CofnijMinusView(przyznane_id),
   )
@@ -1441,7 +1492,7 @@ async def pochwala_cmd(
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"🪪 · **Pracownik:** {osoba.mention}\n"
       f"🏅 · **Poziom Pochwały:** `{etykieta}`\n"
-      f"📝 · **Powód Nadania:** `{powod_czysty}`{info_2_na_2}\n\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**{info_2_na_2}\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"👑 · **Przyznał:** {interaction.user.mention}"
@@ -1454,7 +1505,7 @@ async def pochwala_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=osoba.mention, embed=embed)
+  await wyslij_do_kanalu_pmp(interaction.guild, content=None, embed=embed)
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
@@ -1537,11 +1588,10 @@ async def pochwaly_cmd(
       if byl_plus_z_pochwaly
       else ""
   )
-  pings = " ".join(m.mention for m in members)
   opis = (
       "👥 **INFORMACJE O PRACOWNIKACH**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      f"📝 · **Powód Nadania:** `{powod_czysty}`{info_dod_embed}\n\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**{info_dod_embed}\n\n"
       + "\n".join(przyznani)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
@@ -1556,7 +1606,7 @@ async def pochwaly_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=pings, embed=embed)
+  await wyslij_do_kanalu_pmp(interaction.guild, content=None, embed=embed)
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
