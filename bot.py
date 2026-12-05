@@ -38,11 +38,17 @@ intents.members = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# Role Zarządu LSC (uprawnione do plusów, minusów, pochwał i obsługi ticketów)
+# Role Zarządu LSC (tickety + przycisk "Cofnij minus")
 ROLE_ZARZADU = {
     1143211475637387407,  # Zarząd LSC
 }
 ROL_PING_ZARZAD_ID = 1143211475637387407
+
+# Role uprawnione do komend /plus, /plusy, /minus, /minusy, /pochwala, /pochwaly
+ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | {
+    1300900654323339295,
+    1386424398759723019,
+}
 
 # Kanały docelowe LSC
 KANAL_PLUSY_MINUSY_POCHWALY_ID = 1104249549075251270
@@ -58,7 +64,7 @@ KOLOR_LSC_NIEBIESKI = discord.Color.from_str("#3498DB")
 KOLOR_LSC_ZLOTO = discord.Color.from_str("#F1C40F")
 KOLOR_LSC_FIOLET = discord.Color.from_str("#9B59B6")
 
-# Role plusów (indeks 0 = 1+, indeks 19 = 20+, limit 20/20)
+# Role plusów (1+ .. 20+, limit 20/20)
 ROLE_PLUSOW: list[tuple[int, int]] = [
     (1, 1312836984279928935),
     (2, 1312837295128182904),
@@ -108,6 +114,15 @@ def czy_zarzad(user: discord.abc.User | discord.Member) -> bool:
   )
 
 
+def czy_kadra_pmp(user: discord.abc.User | discord.Member) -> bool:
+  if not isinstance(user, discord.Member):
+    return False
+  return (
+      not {role.id for role in user.roles}.isdisjoint(ROLE_PLUSY_MINUSY_POCHWALY)
+      or user.guild_permissions.administrator
+  )
+
+
 def wyodrebnij_wielu_czlonkow(
     tekst: str, guild: discord.Guild | None
 ) -> list[discord.Member]:
@@ -137,6 +152,7 @@ async def wyslij_do_kanalu_pmp(
     guild: discord.Guild | None,
     content: str | None = None,
     embed: discord.Embed | None = None,
+    view: discord.ui.View | None = None,
 ):
   if not guild:
     return
@@ -146,6 +162,7 @@ async def wyslij_do_kanalu_pmp(
       await ch.send(
           content=content,
           embed=embed,
+          view=view,
           allowed_mentions=discord.AllowedMentions(
               users=True, roles=False, everyone=False
           ),
@@ -171,7 +188,7 @@ async def wyslij_log_komendy(
         timestamp=datetime.now(),
     )
     embed.add_field(name="👑 Użył", value=wywolujacy.mention, inline=True)
-    embed.add_field(name="⌨️ Komenda", value=f"`/{komenda}`", inline=True)
+    embed.add_field(name="⌨️ Komenda", value=f"`{komenda}`", inline=True)
     embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Logi Komend")
     try:
       await ch.send(
@@ -192,7 +209,6 @@ async def nadaj_kolejny_plus_pracownikowi(
   """
     Czyta aktualną rolę plusa (1..20), zdejmuje starą rolę plusa i nadaje o 1 wyżej.
     Jeśli pracownik nie ma żadnej roli plusa, nadaje 1+.
-    Zwraca: (czy_przyznano, aktualny_stan_plusow, komunikat_statusu)
     """
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = 0
@@ -242,10 +258,7 @@ async def nadaj_kolejny_minus_pracownikowi(
     pracownik: discord.Member,
     nadajacy: discord.Member,
 ) -> tuple[bool, int, str, str]:
-  """
-    Czyta aktualną rolę minusa (-1/3 .. -3/3), zdejmuje starą i nadaje kolejną.
-    Zwraca: (czy_przyznano, poziom_1_do_3, etykieta, komunikat_statusu)
-    """
+  """Czyta aktualną rolę minusa (-1/3 .. -3/3), zdejmuje starą i nadaje kolejną."""
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = 0
   obecna_etykieta = "0/3"
@@ -306,6 +319,69 @@ async def nadaj_kolejny_minus_pracownikowi(
   return True, nowy_poziom, nowa_etykieta, f"Nadano {nowa_etykieta}"
 
 
+async def cofnij_minus_pracownikowi(
+    guild: discord.Guild,
+    pracownik: discord.Member,
+    zarzadzajacy: discord.Member,
+) -> tuple[bool, int, str, str]:
+  """
+    Cofa próg minusa o 1 w dół:
+    -3/3 -> -2/3, -2/3 -> -1/3, -1/3 -> brak roli minusa (0/3).
+    """
+  user_role_ids = {r.id for r in pracownik.roles}
+  obecny_poziom = 0
+  for poziom, _, role_id in ROLE_MINUSOW:
+    if role_id in user_role_ids and poziom > obecny_poziom:
+      obecny_poziom = poziom
+
+  if obecny_poziom <= 0:
+    return False, 0, "0/3", "Pracownik nie posiada żadnego minusa"
+
+  nowy_poziom = obecny_poziom - 1
+  nowa_etykieta = "0/3" if nowy_poziom == 0 else f"-{nowy_poziom}/3"
+  nowa_rola: discord.Role | None = None
+  if nowy_poziom > 0:
+    nowa_rola_id = next(
+        rid for p, _, rid in ROLE_MINUSOW if p == nowy_poziom
+    )
+    nowa_rola = guild.get_role(nowa_rola_id)
+    if not nowa_rola:
+      return (
+          False,
+          obecny_poziom,
+          f"-{obecny_poziom}/3",
+          f"Brak roli dla {nowa_etykieta} na serwerze",
+      )
+
+  role_do_zdjecia: list[discord.Role] = []
+  for poziom, _, role_id in ROLE_MINUSOW:
+    if poziom != nowy_poziom and role_id in user_role_ids:
+      rola = guild.get_role(role_id)
+      if rola:
+        role_do_zdjecia.append(rola)
+
+  try:
+    if role_do_zdjecia:
+      await pracownik.remove_roles(
+          *role_do_zdjecia,
+          reason=f"Cofnięcie minusa do {nowa_etykieta} przez {zarzadzajacy.display_name}",
+      )
+    if nowa_rola and nowa_rola not in pracownik.roles:
+      await pracownik.add_roles(
+          nowa_rola,
+          reason=f"Ustawienie minusa {nowa_etykieta} przez {zarzadzajacy.display_name}",
+      )
+  except discord.Forbidden:
+    return (
+        False,
+        obecny_poziom,
+        f"-{obecny_poziom}/3",
+        "Brak uprawnień bota do zmiany ról",
+    )
+
+  return True, nowy_poziom, nowa_etykieta, f"Cofnięto do {nowa_etykieta}"
+
+
 async def nadaj_kolejna_pochwale_pracownikowi(
     guild: discord.Guild,
     pracownik: discord.Member,
@@ -314,8 +390,6 @@ async def nadaj_kolejna_pochwale_pracownikowi(
   """
     Czyta aktualną rolę pochwały (1/2, 2/2), odbiera poprzednią i nadaje wyższą.
     Przy 2/2 automatycznie próbuje przyznać +1 plusa.
-    Zwraca: (czy_przyznano_pochwale, poziom_pochwaly, etykieta_pochwaly,
-             czy_dodano_plusa, stan_plusow, info_plusa)
     """
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = 0
@@ -399,7 +473,91 @@ async def nadaj_kolejna_pochwale_pracownikowi(
 
 
 # ==============================================================================
-# 4. SYSTEM TICKETÓW
+# 4. PRZYCISK "COFNIJ MINUS" POD MINUSAMI (TYLKO ZARZĄD LSC)
+# ==============================================================================
+class CofnijMinusView(discord.ui.View):
+  """Przycisk pod embedem minusa — cofa minus o 1 próg (tylko Zarząd LSC)."""
+
+  def __init__(self, target_ids: list[int] | None = None):
+    super().__init__(timeout=None)
+    self.target_ids = target_ids or []
+
+  @discord.ui.button(
+      label="Cofnij minus",
+      style=discord.ButtonStyle.secondary,
+      custom_id="lsc_cofnij_minus_btn",
+      emoji="↩️",
+  )
+  async def cofnij_minus_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_zarzad(interaction.user):
+      await interaction.response.send_message(
+          "❌ Tylko **Zarząd LSC** może użyć przycisku **Cofnij minus**.",
+          ephemeral=True,
+      )
+      return
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+      return
+
+    ids_do_cofniecia = self.target_ids
+    if not ids_do_cofniecia and interaction.message:
+      ids_do_cofniecia = [
+          int(uid)
+          for uid in re.findall(
+              r"<@!?(\d{15,22})>", interaction.message.content or ""
+          )
+      ]
+
+    if not ids_do_cofniecia:
+      await interaction.response.send_message(
+          "❌ Nie znaleziono pracowników powiązanych z tą wiadomością.",
+          ephemeral=True,
+      )
+      return
+
+    wyniki: list[str] = []
+    for uid in ids_do_cofniecia:
+      member = interaction.guild.get_member(uid)
+      if not member:
+        try:
+          member = await interaction.guild.fetch_member(uid)
+        except discord.NotFound:
+          member = None
+      if not member:
+        wyniki.append(f"• ID `{uid}` — brak na serwerze")
+        continue
+
+      ok, _, nowa_etykieta, status = await cofnij_minus_pracownikowi(
+          interaction.guild, member, interaction.user
+      )
+      if ok:
+        wyniki.append(f"• {member.mention} — **{status}** (obecnie `{nowa_etykieta}`)")
+      else:
+        wyniki.append(f"• {member.mention} — {status}")
+
+    button.disabled = True
+    button.label = f"Cofnięto minus ({interaction.user.display_name[:16]})"
+    if interaction.message:
+      try:
+        await interaction.message.edit(view=self)
+      except Exception:
+        pass
+
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "przycisk: cofnij_minus",
+        "Cofnięto minus dla: " + "; ".join(wyniki),
+    )
+    await interaction.response.send_message(
+        "✅ Wynik cofnięcia minusa:\n" + "\n".join(wyniki),
+        ephemeral=True,
+    )
+
+
+# ==============================================================================
+# 5. SYSTEM TICKETÓW (TYLKO ZARZĄD LSC)
 # ==============================================================================
 class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
   nowa_nazwa = discord.ui.TextInput(
@@ -884,12 +1042,13 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
 
 
 # ==============================================================================
-# 5. URUCHAMIANIE BOTA I REJESTRACJA PERSISTENT VIEWS
+# 6. URUCHAMIANIE BOTA I REJESTRACJA PERSISTENT VIEWS
 # ==============================================================================
 @bot.event
 async def on_ready():
   bot.add_view(PanelTworzeniaTicketowView())
   bot.add_view(PanelAkcjiTicketuView())
+  bot.add_view(CofnijMinusView())
 
   print(f"Zalogowano jako {bot.user} (LSC Kadra & Tickety)")
   try:
@@ -904,11 +1063,11 @@ async def on_ready():
 
 
 # ==============================================================================
-# 6. KOMENDY: PLUSY, MINUSY, POCHWAŁY + TICKETY
+# 7. KOMENDY: PLUSY, MINUSY, POCHWAŁY + TICKETY
 # ==============================================================================
 @bot.tree.command(
     name="plus",
-    description="[Zarząd] Nadaj +1 plusa (zdejmuje poprzednią rolę plusa, limit 20/20)",
+    description="[Kadra LSC] Nadaj +1 plusa (zdejmuje poprzednią rolę plusa, limit 20/20)",
 )
 @app_commands.describe(
     osoba="Pracownik, któremu nadajesz plusa",
@@ -917,9 +1076,9 @@ async def on_ready():
 async def plus_cmd(
     interaction: discord.Interaction, osoba: discord.Member, powod: str
 ):
-  if not czy_zarzad(interaction.user):
+  if not czy_kadra_pmp(interaction.user):
     await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może nadawać plusy.", ephemeral=True
+        "❌ Brak uprawnień do nadawania plusów.", ephemeral=True
     )
     return
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
@@ -971,7 +1130,7 @@ async def plus_cmd(
 
 @bot.tree.command(
     name="plusy",
-    description="[Zarząd] Nadaj +1 plusa wielu osobom naraz (limit 20/20)",
+    description="[Kadra LSC] Nadaj +1 plusa wielu osobom naraz (limit 20/20)",
 )
 @app_commands.describe(
     osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
@@ -980,9 +1139,9 @@ async def plus_cmd(
 async def plusy_cmd(
     interaction: discord.Interaction, osoby: str, powod: str
 ):
-  if not czy_zarzad(interaction.user):
+  if not czy_kadra_pmp(interaction.user):
     await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może nadawać plusy.", ephemeral=True
+        "❌ Brak uprawnień do nadawania plusów.", ephemeral=True
     )
     return
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
@@ -1055,7 +1214,7 @@ async def plusy_cmd(
 
 @bot.tree.command(
     name="minus",
-    description="[Zarząd] Nadaj kolejny próg minusa (-1/3, -2/3, -3/3)",
+    description="[Kadra LSC] Nadaj kolejny próg minusa (-1/3, -2/3, -3/3)",
 )
 @app_commands.describe(
     osoba="Pracownik, któremu nadajesz minusa",
@@ -1064,9 +1223,9 @@ async def plusy_cmd(
 async def minus_cmd(
     interaction: discord.Interaction, osoba: discord.Member, powod: str
 ):
-  if not czy_zarzad(interaction.user):
+  if not czy_kadra_pmp(interaction.user):
     await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może nadawać minusy.", ephemeral=True
+        "❌ Brak uprawnień do nadawania minusów.", ephemeral=True
     )
     return
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
@@ -1108,7 +1267,12 @@ async def minus_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=osoba.mention, embed=embed)
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      content=osoba.mention,
+      embed=embed,
+      view=CofnijMinusView([osoba.id]),
+  )
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
@@ -1122,7 +1286,7 @@ async def minus_cmd(
 
 @bot.tree.command(
     name="minusy",
-    description="[Zarząd] Nadaj kolejny próg minusa wielu osobom naraz",
+    description="[Kadra LSC] Nadaj kolejny próg minusa wielu osobom naraz",
 )
 @app_commands.describe(
     osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
@@ -1131,9 +1295,9 @@ async def minus_cmd(
 async def minusy_cmd(
     interaction: discord.Interaction, osoby: str, powod: str
 ):
-  if not czy_zarzad(interaction.user):
+  if not czy_kadra_pmp(interaction.user):
     await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może nadawać minusy.", ephemeral=True
+        "❌ Brak uprawnień do nadawania minusów.", ephemeral=True
     )
     return
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
@@ -1150,6 +1314,7 @@ async def minusy_cmd(
   powod_czysty = czysta_wartosc_kodu(powod)
   przyznani: list[str] = []
   pominieti: list[str] = []
+  przyznane_id: list[int] = []
   ma_trzy_minusy = False
 
   for m in members:
@@ -1157,6 +1322,7 @@ async def minusy_cmd(
         interaction.guild, m, interaction.user
     )
     if ok:
+      przyznane_id.append(m.id)
       dopisek_3 = " — **DEGRAD (`-3/3`)!**" if poziom == 3 else ""
       if poziom == 3:
         ma_trzy_minusy = True
@@ -1196,7 +1362,12 @@ async def minusy_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=pings, embed=embed)
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      content=pings,
+      embed=embed,
+      view=CofnijMinusView(przyznane_id),
+  )
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
@@ -1215,7 +1386,7 @@ async def minusy_cmd(
 
 @bot.tree.command(
     name="pochwala",
-    description="[Zarząd] Nadaj pochwałę (1/2 lub 2/2; przy 2/2 przyznaje +1 plusa)",
+    description="[Kadra LSC] Nadaj pochwałę (1/2 lub 2/2; przy 2/2 przyznaje +1 plusa)",
 )
 @app_commands.describe(
     osoba="Pracownik, któremu nadajesz pochwałę",
@@ -1224,9 +1395,9 @@ async def minusy_cmd(
 async def pochwala_cmd(
     interaction: discord.Interaction, osoba: discord.Member, powod: str
 ):
-  if not czy_zarzad(interaction.user):
+  if not czy_kadra_pmp(interaction.user):
     await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może nadawać pochwały.", ephemeral=True
+        "❌ Brak uprawnień do nadawania pochwał.", ephemeral=True
     )
     return
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
@@ -1299,7 +1470,7 @@ async def pochwala_cmd(
 
 @bot.tree.command(
     name="pochwaly",
-    description="[Zarząd] Nadaj pochwałę wielu osobom naraz (1/2 lub 2/2)",
+    description="[Kadra LSC] Nadaj pochwałę wielu osobom naraz (1/2 lub 2/2)",
 )
 @app_commands.describe(
     osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
@@ -1308,9 +1479,9 @@ async def pochwala_cmd(
 async def pochwaly_cmd(
     interaction: discord.Interaction, osoby: str, powod: str
 ):
-  if not czy_zarzad(interaction.user):
+  if not czy_kadra_pmp(interaction.user):
     await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może nadawać pochwały.", ephemeral=True
+        "❌ Brak uprawnień do nadawania pochwał.", ephemeral=True
     )
     return
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
@@ -1401,7 +1572,7 @@ async def pochwaly_cmd(
   )
 
 
-# --- KOMENDY TICKET TOOL ---
+# --- KOMENDY TICKET TOOL (TYLKO ZARZĄD LSC) ---
 @bot.tree.command(
     name="ticket_panel",
     description="[Zarząd] Wyślij panel otwierania ticketów LSC",
@@ -1541,7 +1712,7 @@ async def ticket_close_cmd(interaction: discord.Interaction):
 
 
 # ==============================================================================
-# 7. URUCHOMIENIE
+# 8. URUCHOMIENIE
 # ==============================================================================
 keep_alive()
 
