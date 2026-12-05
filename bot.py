@@ -218,6 +218,28 @@ class UsunOsobeTicketModal(discord.ui.Modal, title="Usuń osobę z ticketu"):
     )
 
 
+class RaportDaneIcModal(
+    discord.ui.Modal, title="Otwieranie Ticketu Raport — LSC"
+):
+  imie_nazwisko_ic = discord.ui.TextInput(
+      label="Imię i nazwisko IC",
+      placeholder="np. Jan Kowal",
+      required=True,
+      max_length=80,
+  )
+
+  async def on_submit(self, interaction: discord.Interaction):
+    imie_ic = self.imie_nazwisko_ic.value.strip()
+    if not imie_ic:
+      await interaction.response.send_message(
+          "❌ Wpisz poprawne **Imię i nazwisko IC**.", ephemeral=True
+      )
+      return
+    await utworz_kanal_ticketu_lsc(
+        interaction, kategoria_key="raport", imie_nazwisko_ic=imie_ic
+    )
+
+
 class PotwierdzZamkniecieTicketuView(discord.ui.View):
 
   def __init__(self):
@@ -356,6 +378,7 @@ class PanelAkcjiTicketuView(discord.ui.View):
 async def utworz_kanal_ticketu_lsc(
     interaction: discord.Interaction,
     kategoria_key: str,
+    imie_nazwisko_ic: str | None = None,
 ):
   guild = interaction.guild
   if not guild or not isinstance(interaction.user, discord.Member):
@@ -364,42 +387,51 @@ async def utworz_kanal_ticketu_lsc(
     )
     return
 
-  konfiguracja_kategorii = {
-      "raport": (
-          "raport",
-          "📋 Raporty LSC",
-          "✦ LSC | OsloRP × TICKET RAPORT",
-          (
-              f"Witaj {interaction.user.mention}!\n\n"
-              "📌 **Pamiętaj aby wysłać na nim zrzut ekranu potwierdzający"
-              " przyjęcie podania!**"
-          ),
-      ),
-      "skarga": (
-          "skarga",
-          "⚖️ Skargi i Zgłoszenia LSC",
-          "✦ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE",
-          (
-              f"Witaj {interaction.user.mention}!\n\n"
-              "📝 **W tickecie prosimy dokładnie opisać zgłaszaną sytuację**"
-              " oraz dołączyć ewentualne dowody / zrzuty ekranu."
-          ),
-      ),
-      "kontakt_zarzad": (
-          "zarzad",
-          "👑 Kontakt Zarząd LSC",
-          "✦ LSC | OsloRP × KONTAKT ZARZĄD",
-          (
-              f"Witaj {interaction.user.mention}!\n\n"
-              "👑 **Opisz dokładnie sprawę, z którą kontaktujesz się z Zarządem"
-              " LSC.** Zarząd odpowie najszybciej jak to możliwe."
-          ),
-      ),
-  }
-
-  prefiks, nazwa_kategorii, tytul, opis = konfiguracja_kategorii.get(
-      kategoria_key, konfiguracja_kategorii["kontakt_zarzad"]
-  )
+  if kategoria_key == "raport":
+    prefiks = "raport"
+    nazwa_kategorii = "📋 Raporty LSC"
+    tytul = "📋 LSC | OsloRP × TICKET RAPORT"
+    opis = (
+        f"Witaj {interaction.user.mention}! Zgłoszenie przejęte przez system"
+        f" **Zarządu LSC** (<@&{ROL_PING_ZARZAD_ID}>).\n\n"
+        f"> **Imię i nazwisko IC:** `{imie_nazwisko_ic or 'Nie podano'}`\n"
+        "> **Wyślij tutaj zrzut ekranu przyjętego podania!**\n\n"
+        "**WZÓR NA RAPORTY**\n"
+        "```text\n"
+        "Data:\n"
+        "Godzina rozpoczęcia służby:\n"
+        "Godzina zakończenia służby:\n"
+        "Suma:\n"
+        "Suma tygodniowa:\n"
+        "```"
+    )
+    kolor = discord.Color.green()
+  elif kategoria_key == "skarga":
+    prefiks = "skarga"
+    nazwa_kategorii = "⚖️ Skargi i Zgłoszenia LSC"
+    tytul = "⚖️ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE"
+    opis = (
+        f"Witaj {interaction.user.mention}! Sprawa skierowana do **Zarządu LSC**"
+        f" (<@&{ROL_PING_ZARZAD_ID}>).\n\n"
+        "**Skarga — zastosuj się do poniższego wzoru:**\n"
+        "> **Data:** *kiedy wydarzyła się zgłaszana sytuacja*\n"
+        "> **Osoba Zgłaszająca:** \n"
+        "> **Osoba Zgłaszana:** \n"
+        "> **Powód skargi:** `opis czego dotyczy skarga`\n"
+        "> **Dowody SS / Klip:** "
+    )
+    kolor = discord.Color.orange()
+  else:
+    prefiks = "zarzad"
+    nazwa_kategorii = "👑 Kontakt Zarząd LSC"
+    tytul = "👑 LSC | OsloRP × KONTAKT ZARZĄD"
+    opis = (
+        f"Witaj {interaction.user.mention}!\n\n"
+        "**Opisz dokładnie sprawę, z którą kontaktujesz się z Zarządem LSC.**\n"
+        "> Podaj konkrety, nick/ID IC oraz wszystkie istotne informacje,"
+        " aby Zarząd mógł sprawnie rozpatrzyć zgłoszenie."
+    )
+    kolor = discord.Color.gold()
 
   overwrites: dict[
       discord.Role | discord.Member, discord.PermissionOverwrite
@@ -431,10 +463,11 @@ async def utworz_kanal_ticketu_lsc(
       )
 
   category = discord.utils.get(guild.categories, name=nazwa_kategorii)
+  baza_nazwy = imie_nazwisko_ic if imie_nazwisko_ic else interaction.user.display_name
   czysta_nazwa = re.sub(
       r"[^a-z0-9\-]+",
       "-",
-      f"{prefiks}-{interaction.user.display_name.lower()}",
+      f"{prefiks}-{baza_nazwy.lower()}",
   ).strip("-")[:90]
   if not czysta_nazwa:
     czysta_nazwa = f"{prefiks}-{interaction.user.id}"
@@ -449,7 +482,7 @@ async def utworz_kanal_ticketu_lsc(
   embed = discord.Embed(
       title=tytul,
       description=opis,
-      color=discord.Color.gold(),
+      color=kolor,
       timestamp=datetime.now(),
   )
   embed.set_footer(
@@ -457,7 +490,7 @@ async def utworz_kanal_ticketu_lsc(
   )
 
   await kanal.send(
-      content=f"🔔 <@&{ROL_PING_ZARZAD_ID}> | {interaction.user.mention}",
+      content=f"{interaction.user.mention} • <@&{ROL_PING_ZARZAD_ID}>",
       embed=embed,
       view=PanelAkcjiTicketuView(),
       allowed_mentions=discord.AllowedMentions(
@@ -475,13 +508,13 @@ class WyborKategoriiTicketuSelect(discord.ui.Select):
     options = [
         discord.SelectOption(
             label="Ticket Raport",
-            description="Wyślij SS potwierdzający przyjęcie podania",
+            description="Wpisz Imię i nazwisko IC oraz wyślij SS podania",
             value="raport",
             emoji="📋",
         ),
         discord.SelectOption(
             label="Skarga / Inne zgłoszenie",
-            description="Dokładnie opisz zgłaszaną sytuację",
+            description="Wypełnij wzór skargi i załącz dowody SS / Klip",
             value="skarga",
             emoji="⚖️",
         ),
@@ -502,7 +535,10 @@ class WyborKategoriiTicketuSelect(discord.ui.Select):
 
   async def callback(self, interaction: discord.Interaction):
     wybrana = self.values[0]
-    await utworz_kanal_ticketu_lsc(interaction, wybrana)
+    if wybrana == "raport":
+      await interaction.response.send_modal(RaportDaneIcModal())
+    else:
+      await utworz_kanal_ticketu_lsc(interaction, wybrana)
 
 
 class PanelTworzeniaTicketowView(discord.ui.View):
@@ -519,10 +555,11 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
       " opcję z **menu poniżej**.*\n\n"
       "**Raporty**\n"
       "× [ 📋 ] × **Ticket Raport**\n"
-      "↳ *Pamiętaj aby wysłać na nim zrzut ekranu potwierdzający przyjęcie"
-      " podania!*\n"
+      "↳ *Podaj **Imię i nazwisko IC** oraz wyślij zrzut ekranu potwierdzający"
+      " przyjęcie podania!*\n"
       "× [ ⚖️ ] × **Skarga / Inne zgłoszenie**\n"
-      "↳ *W tickecie prosimy dokładnie opisać zgłaszaną sytuację*\n\n"
+      "↳ *W tickecie zastosuj się do wzoru i dokładnie opisz zgłaszaną"
+      " sytuację*\n\n"
       "**Zarząd**\n"
       "× [ 👑 ] × **Kontakt Zarząd**\n"
       "↳ *Kontakt z Zarządem LSC w sprawach organizacyjnych i kadrowych*"
