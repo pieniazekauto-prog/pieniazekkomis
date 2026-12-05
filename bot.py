@@ -390,14 +390,12 @@ async def utworz_kanal_ticketu_lsc(
   if kategoria_key == "raport":
     prefiks = "raport"
     nazwa_kategorii = "📋 Raporty LSC"
-    tytul = "📋 LSC | OsloRP × TICKET RAPORT"
-    naglowek_wiadomosci = (
-        f"{interaction.user.mention} • <@&{ROL_PING_ZARZAD_ID}>\n"
-        "> 🔧 **WYŚLIJ TUTAJ SCREENA PRZYJĘTEGO PODANIA** 🔧\n"
-        "> 🔧 **WPISZ `!odznaka` , ABY WYŚWIETLIĆ WIĘCEJ INFORMACJI!** 🔧"
-    )
+    tytul = "✦ LSC | OsloRP × TICKET RAPORT"
     opis = (
-        "**WZÓR NA RAPORTY**\n"
+        f"Witaj {interaction.user.mention}!\n\n"
+        "📌 **Wyślij tutaj zrzut ekranu przyjętego podania!**\n"
+        "🏷️ **Wpisz `!odznaka`, aby wyświetlić więcej informacji!**\n\n"
+        "**Wzór na raporty:**\n"
         "```text\n"
         "Data:\n"
         "Godzina rozpoczęcia służby:\n"
@@ -406,30 +404,29 @@ async def utworz_kanal_ticketu_lsc(
         "Suma tygodniowa:\n"
         "```"
     )
-    kolor = discord.Color.green()
+    kolor = discord.Color.gold()
   elif kategoria_key == "skarga":
     prefiks = "skarga"
     nazwa_kategorii = "⚖️ Skargi i Zgłoszenia LSC"
-    tytul = "⚖️ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE"
-    naglowek_wiadomosci = f"{interaction.user.mention} • <@&{ROL_PING_ZARZAD_ID}>"
+    tytul = "✦ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE"
     opis = (
-        "Skarga — zastosuj się do wzoru:\n\n"
+        f"Witaj {interaction.user.mention}!\n\n"
+        "**Skarga — zastosuj się do wzoru:**\n"
         "> **Data:** *kiedy wydarzyła się zgłaszana sytuacja*\n"
         "> **Osoba Zgłaszająca:** \n"
         "> **Osoba Zgłaszana:** \n"
         "> **Powód skargi:** `opis czego dotyczy skarga`\n"
         "> **Dowody SS / Klip:** "
     )
-    kolor = discord.Color.orange()
+    kolor = discord.Color.gold()
   else:
     prefiks = "zarzad"
     nazwa_kategorii = "👑 Kontakt Zarząd LSC"
-    tytul = "👑 LSC | OsloRP × KONTAKT ZARZĄD"
-    naglowek_wiadomosci = f"{interaction.user.mention} • <@&{ROL_PING_ZARZAD_ID}>"
+    tytul = "✦ LSC | OsloRP × KONTAKT ZARZĄD"
     opis = (
-        "**Opisz dokładnie sprawę, z którą kontaktujesz się z Zarządem LSC.**\n"
-        "> Podaj konkrety, nick/ID IC oraz wszystkie istotne informacje,"
-        " aby Zarząd mógł sprawnie rozpatrzyć zgłoszenie."
+        f"Witaj {interaction.user.mention}!\n\n"
+        "👑 **Opisz dokładnie sprawę, z którą kontaktujesz się z Zarządem"
+        " LSC.** Zarząd odpowie najszybciej jak to możliwe."
     )
     kolor = discord.Color.gold()
 
@@ -487,8 +484,8 @@ async def utworz_kanal_ticketu_lsc(
   )
   if kategoria_key == "raport" and imie_nazwisko_ic:
     embed.add_field(
-        name="Imię i nazwisko IC",
-        value=f"```{imie_nazwisko_ic}```",
+        name="👤 Imię i nazwisko IC",
+        value=f"**{imie_nazwisko_ic}**",
         inline=False,
     )
   embed.set_footer(
@@ -496,7 +493,7 @@ async def utworz_kanal_ticketu_lsc(
   )
 
   await kanal.send(
-      content=naglowek_wiadomosci,
+      content=f"🔔 <@&{ROL_PING_ZARZAD_ID}> | {interaction.user.mention}",
       embed=embed,
       view=PanelAkcjiTicketuView(),
       allowed_mentions=discord.AllowedMentions(
