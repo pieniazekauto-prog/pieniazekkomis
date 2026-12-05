@@ -51,6 +51,13 @@ KANAL_LOGI_KOMEND_ID = 1574058576064815256
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
 BANNER_TICKETY_URL: str | None = None
 
+# Spójna paleta kolorów LSC
+KOLOR_LSC_CZERWONY = discord.Color.from_str("#E74C3C")
+KOLOR_LSC_ZIELONY = discord.Color.from_str("#2ECC71")
+KOLOR_LSC_NIEBIESKI = discord.Color.from_str("#3498DB")
+KOLOR_LSC_ZLOTO = discord.Color.from_str("#F1C40F")
+KOLOR_LSC_FIOLET = discord.Color.from_str("#9B59B6")
+
 # Role plusów (indeks 0 = 1+, indeks 19 = 20+, limit 20/20)
 ROLE_PLUSOW: list[tuple[int, int]] = [
     (1, 1312836984279928935),
@@ -160,7 +167,7 @@ async def wyslij_log_komendy(
     embed = discord.Embed(
         title="🛠️ LOG KOMENDY • LSC (OSLORP)",
         description=szczegoly,
-        color=discord.Color.blurple(),
+        color=KOLOR_LSC_FIOLET,
         timestamp=datetime.now(),
     )
     embed.add_field(name="👑 Użył", value=wywolujacy.mention, inline=True)
@@ -602,7 +609,7 @@ class PanelAkcjiTicketuView(discord.ui.View):
 
     if interaction.message and interaction.message.embeds:
       embed = interaction.message.embeds[0].copy()
-      embed.color = discord.Color.green()
+      embed.color = KOLOR_LSC_ZIELONY
       embed.set_footer(
           text=f"OSLORP • LSC • Przejął: {interaction.user.display_name}"
       )
@@ -697,7 +704,7 @@ async def utworz_kanal_ticketu_lsc(
         "Suma tygodniowa:\n"
         "```"
     )
-    kolor = discord.Color.gold()
+    kolor = KOLOR_LSC_ZIELONY
   elif kategoria_key == "skarga":
     prefiks = "skarga"
     nazwa_kategorii = "⚖️ Skargi i Zgłoszenia LSC"
@@ -711,7 +718,7 @@ async def utworz_kanal_ticketu_lsc(
         "> **Powód skargi:** `opis czego dotyczy skarga`\n"
         "> **Dowody SS / Klip:** "
     )
-    kolor = discord.Color.gold()
+    kolor = KOLOR_LSC_CZERWONY
   else:
     prefiks = "zarzad"
     nazwa_kategorii = "👑 Kontakt Zarząd LSC"
@@ -721,7 +728,7 @@ async def utworz_kanal_ticketu_lsc(
         "👑 **Opisz dokładnie sprawę, z którą kontaktujesz się z Zarządem"
         " LSC.** Zarząd odpowie najszybciej jak to możliwe."
     )
-    kolor = discord.Color.gold()
+    kolor = KOLOR_LSC_ZLOTO
 
   overwrites: dict[
       discord.Role | discord.Member, discord.PermissionOverwrite
@@ -865,7 +872,7 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × TICKETY",
       description=opis,
-      color=discord.Color.gold(),
+      color=KOLOR_LSC_CZERWONY,
   )
   if BANNER_TICKETY_URL:
     embed.set_image(url=BANNER_TICKETY_URL)
@@ -944,7 +951,7 @@ async def plus_cmd(
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × PLUSY",
       description=opis,
-      color=discord.Color.from_str("#2ECC71"),
+      color=KOLOR_LSC_ZIELONY,
       timestamp=datetime.now(),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
@@ -1024,7 +1031,7 @@ async def plusy_cmd(
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE",
       description=opis,
-      color=discord.Color.from_str("#2ECC71"),
+      color=KOLOR_LSC_ZIELONY,
       timestamp=datetime.now(),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
@@ -1096,7 +1103,7 @@ async def minus_cmd(
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × MINUSY",
       description=opis,
-      color=discord.Color.from_str("#E74C3C"),
+      color=KOLOR_LSC_CZERWONY,
       timestamp=datetime.now(),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
@@ -1184,7 +1191,7 @@ async def minusy_cmd(
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × MINUSY GRUPOWE",
       description=opis,
-      color=discord.Color.from_str("#E74C3C"),
+      color=KOLOR_LSC_CZERWONY,
       timestamp=datetime.now(),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
@@ -1270,7 +1277,7 @@ async def pochwala_cmd(
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × POCHWAŁY",
       description=opis,
-      color=discord.Color.from_str("#3498DB"),
+      color=KOLOR_LSC_NIEBIESKI,
       timestamp=datetime.now(),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
@@ -1372,7 +1379,7 @@ async def pochwaly_cmd(
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × POCHWAŁY GRUPOWE",
       description=opis,
-      color=discord.Color.from_str("#3498DB"),
+      color=KOLOR_LSC_NIEBIESKI,
       timestamp=datetime.now(),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
