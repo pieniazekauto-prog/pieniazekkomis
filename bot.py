@@ -87,6 +87,17 @@ def wyodrebnij_wielu_czlonkow(
   return wynik
 
 
+def czysta_wartosc_kodu(tekst: str) -> str:
+  """Czyści tekst do bezpiecznego inline code blocka w Discordzie."""
+  czysty = tekst.replace("`", "'").replace("\n", " ").strip()
+  return czysty if czysty else "Brak"
+
+
+def znacznik_czasu_lsc() -> str:
+  teraz = datetime.now()
+  return f"[{teraz.strftime('%d.%m')}][{teraz.strftime('%H:%M')}]"
+
+
 async def wyslij_log(guild: discord.Guild | None, embed: discord.Embed):
   if not guild or not KANAL_LOGI_ID:
     return
@@ -485,7 +496,7 @@ async def utworz_kanal_ticketu_lsc(
   if kategoria_key == "raport" and imie_nazwisko_ic:
     embed.add_field(
         name="👤 Imię i nazwisko IC",
-        value=f"**{imie_nazwisko_ic}**",
+        value=f"```{imie_nazwisko_ic}```",
         inline=False,
     )
   embed.set_footer(
@@ -622,23 +633,29 @@ async def plus_cmd(
 
   plusy_pracownikow[osoba.id] = plusy_pracownikow.get(osoba.id, 0) + 1
   stan = plusy_pracownikow[osoba.id]
-  powod_czysty = powod.strip()
+  powod_czysty = czysta_wartosc_kodu(powod)
+  pracownik_czysty = czysta_wartosc_kodu(osoba.display_name)
+  nadajacy_czysty = czysta_wartosc_kodu(interaction.user.display_name)
+
+  opis = (
+      "👤 **INFORMACJE O PRACOWNIKU**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"🪪 · **Pracownik:** `{pracownik_czysty}` ({osoba.mention})\n"
+      "➕ · **Nadano Plusów:** `1`\n"
+      f"⭐ · **Aktualny Stan Plusów:** `{stan}`\n"
+      f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"👑 · **Przyznał:** `{znacznik_czasu_lsc()} {nadajacy_czysty}`"
+  )
 
   embed = discord.Embed(
-      title="➕ PLUS DLA PRACOWNIKA • LSC (OSLORP)",
-      description=(
-          f"Pracownik {osoba.mention} otrzymał **+1 plusa** od"
-          f" {interaction.user.mention}."
-      ),
-      color=discord.Color.green(),
+      title="🔧 LSC 🔧 | OsloRP × PLUSY",
+      description=opis,
+      color=discord.Color.from_str("#2ECC71"),
       timestamp=datetime.now(),
   )
-  embed.add_field(name="👤 Pracownik", value=osoba.mention, inline=True)
-  embed.add_field(name="⭐ Aktualnie plusów", value=f"**{stan}**", inline=True)
-  embed.add_field(name="📝 Powód", value=f"**{powod_czysty}**", inline=False)
-  embed.set_footer(
-      text=f"OSLORP • LSC • Przyznał: {interaction.user.display_name}"
-  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
   await interaction.response.send_message(
       content=osoba.mention,
@@ -674,29 +691,35 @@ async def plusy_cmd(
     )
     return
 
-  powod_czysty = powod.strip()
+  powod_czysty = czysta_wartosc_kodu(powod)
+  nadajacy_czysty = czysta_wartosc_kodu(interaction.user.display_name)
   linie_osob: list[str] = []
   for m in members:
     plusy_pracownikow[m.id] = plusy_pracownikow.get(m.id, 0) + 1
     linie_osob.append(
-        f"• {m.mention} — aktualnie **{plusy_pracownikow[m.id]}** plus(ów)"
+        f"⭐ · {m.mention} — aktualnie: `{plusy_pracownikow[m.id]}`"
     )
 
   pings = " ".join(m.mention for m in members)
+  opis = (
+      "👥 **INFORMACJE O PRACOWNIKACH**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      "➕ · **Nadano Plusów:** `1` / osoba\n"
+      f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
+      + "\n".join(linie_osob)
+      + "\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"👑 · **Przyznał:** `{znacznik_czasu_lsc()} {nadajacy_czysty}`"
+  )
+
   embed = discord.Embed(
-      title="➕ PLUSY DLA PRACOWNIKÓW • LSC (OSLORP)",
-      description=(
-          f"Zarząd {interaction.user.mention} przyznał **+1 plusa** dla"
-          f" **{len(members)}** osób:"
-      ),
-      color=discord.Color.green(),
+      title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE",
+      description=opis,
+      color=discord.Color.from_str("#2ECC71"),
       timestamp=datetime.now(),
   )
-  embed.add_field(name="👥 Wyróżnieni", value="\n".join(linie_osob), inline=False)
-  embed.add_field(name="📝 Powód", value=f"**{powod_czysty}**", inline=False)
-  embed.set_footer(
-      text=f"OSLORP • LSC • Przyznał: {interaction.user.display_name}"
-  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
   await interaction.response.send_message(
       content=pings,
@@ -724,23 +747,29 @@ async def minus_cmd(
 
   minusy_pracownikow[osoba.id] = minusy_pracownikow.get(osoba.id, 0) + 1
   stan = minusy_pracownikow[osoba.id]
-  powod_czysty = powod.strip()
+  powod_czysty = czysta_wartosc_kodu(powod)
+  pracownik_czysty = czysta_wartosc_kodu(osoba.display_name)
+  nadajacy_czysty = czysta_wartosc_kodu(interaction.user.display_name)
+
+  opis = (
+      "👤 **INFORMACJE O PRACOWNIKU**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"🪪 · **Pracownik:** `{pracownik_czysty}` ({osoba.mention})\n"
+      "➖ · **Nadano Minusów:** `1`\n"
+      f"🔻 · **Aktualny Stan Minusów:** `{stan}`\n"
+      f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"👑 · **Przyznał:** `{znacznik_czasu_lsc()} {nadajacy_czysty}`"
+  )
 
   embed = discord.Embed(
-      title="➖ MINUS DLA PRACOWNIKA • LSC (OSLORP)",
-      description=(
-          f"Pracownik {osoba.mention} otrzymał **+1 minusa** od"
-          f" {interaction.user.mention}."
-      ),
-      color=discord.Color.red(),
+      title="🔧 LSC 🔧 | OsloRP × MINUSY",
+      description=opis,
+      color=discord.Color.from_str("#E74C3C"),
       timestamp=datetime.now(),
   )
-  embed.add_field(name="👤 Pracownik", value=osoba.mention, inline=True)
-  embed.add_field(name="🔻 Aktualnie minusów", value=f"**{stan}**", inline=True)
-  embed.add_field(name="📝 Powód", value=f"**{powod_czysty}**", inline=False)
-  embed.set_footer(
-      text=f"OSLORP • LSC • Przyznał: {interaction.user.display_name}"
-  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
   await interaction.response.send_message(
       content=osoba.mention,
@@ -776,29 +805,35 @@ async def minusy_cmd(
     )
     return
 
-  powod_czysty = powod.strip()
+  powod_czysty = czysta_wartosc_kodu(powod)
+  nadajacy_czysty = czysta_wartosc_kodu(interaction.user.display_name)
   linie_osob: list[str] = []
   for m in members:
     minusy_pracownikow[m.id] = minusy_pracownikow.get(m.id, 0) + 1
     linie_osob.append(
-        f"• {m.mention} — aktualnie **{minusy_pracownikow[m.id]}** minus(ów)"
+        f"🔻 · {m.mention} — aktualnie: `{minusy_pracownikow[m.id]}`"
     )
 
   pings = " ".join(m.mention for m in members)
+  opis = (
+      "👥 **INFORMACJE O PRACOWNIKACH**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      "➖ · **Nadano Minusów:** `1` / osoba\n"
+      f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
+      + "\n".join(linie_osob)
+      + "\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"👑 · **Przyznał:** `{znacznik_czasu_lsc()} {nadajacy_czysty}`"
+  )
+
   embed = discord.Embed(
-      title="➖ MINUSY DLA PRACOWNIKÓW • LSC (OSLORP)",
-      description=(
-          f"Zarząd {interaction.user.mention} przyznał **+1 minusa** dla"
-          f" **{len(members)}** osób:"
-      ),
-      color=discord.Color.red(),
+      title="🔧 LSC 🔧 | OsloRP × MINUSY GRUPOWE",
+      description=opis,
+      color=discord.Color.from_str("#E74C3C"),
       timestamp=datetime.now(),
   )
-  embed.add_field(name="👥 Osoby", value="\n".join(linie_osob), inline=False)
-  embed.add_field(name="📝 Powód", value=f"**{powod_czysty}**", inline=False)
-  embed.set_footer(
-      text=f"OSLORP • LSC • Przyznał: {interaction.user.display_name}"
-  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
   await interaction.response.send_message(
       content=pings,
