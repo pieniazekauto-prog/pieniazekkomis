@@ -38,7 +38,7 @@ intents.members = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# Role Zarządu LSC (uprawnione do plusów, minusów, awansów, degradacji, lotów i ticketów)
+# Role Zarządu LSC (uprawnione do plusów, minusów, awansów, degradacji, lotów, podsumowań i ticketów)
 ROLE_ZARZADU = {
     1143211475637387407,  # Zarząd LSC
 }
@@ -50,7 +50,7 @@ KANAL_LOGI_KADROWE_ID: int | None = None
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
 BANNER_TICKETY_URL: str | None = None
 
-# Hierarchia rang LSC od NAJNIŻSZEJ do NAJWYŻSZEJ (do /awans, /awansy, /degrad, /degrady)
+# Hierarchia rang LSC od NAJNIŻSZEJ do NAJWYŻSZEJ (do /awans, /awansy, /degrad, /degrady, /lot)
 HIERARCHIA_RANG_LSC: list[tuple[str, int]] = [
     ("Praktykant", 1100855989256863764),
     ("Młodszy Mechanik", 1100855942725251112),
@@ -133,18 +133,13 @@ async def przesun_range_pracownika(
     pracownik: discord.Member,
     kierunek: int,
     nadajacy: discord.Member,
-) -> tuple[bool, str, str | None, str | None]:
-  """Przesuwa rangę o +1 (awans) lub -1 (degrad) w HIERARCHIA_RANG_LSC.
-
-  Zwraca: (sukces, komunikat_bledu_lub_info, stara_nazwa, nowa_nazwa)
-  """
+) -> tuple[bool, str]:
+  """Przesuwa rangę o +1 (awans) lub -1 (degrad) w HIERARCHIA_RANG_LSC."""
   idx = znajdz_aktualny_stopien_rangi(pracownik)
   if idx == -1:
     return (
         False,
         f"{pracownik.mention} nie posiada żadnej rangi z hierarchii LSC.",
-        None,
-        None,
     )
 
   nowy_idx = idx + kierunek
@@ -152,15 +147,11 @@ async def przesun_range_pracownika(
     return (
         False,
         f"{pracownik.mention} posiada już najniższą rangę w hierarchii LSC.",
-        None,
-        None,
     )
   if nowy_idx >= len(HIERARCHIA_RANG_LSC):
     return (
         False,
         f"{pracownik.mention} posiada już najwyższą rangę w hierarchii LSC.",
-        None,
-        None,
     )
 
   stara_nazwa, stara_role_id = HIERARCHIA_RANG_LSC[idx]
@@ -172,8 +163,6 @@ async def przesun_range_pracownika(
     return (
         False,
         f"Nie znaleziono roli `{nowa_nazwa}` na serwerze.",
-        stara_nazwa,
-        nowa_nazwa,
     )
 
   try:
@@ -190,57 +179,55 @@ async def przesun_range_pracownika(
     return (
         False,
         f"Brak uprawnień bota do zmiany ról dla {pracownik.mention}.",
-        stara_nazwa,
-        nowa_nazwa,
     )
 
-  return True, "OK", stara_nazwa, nowa_nazwa
+  return True, "OK"
 
 
 async def zdejmij_role_z_hierarchii(
     guild: discord.Guild,
     pracownik: discord.Member,
     nadajacy: discord.Member,
-) -> tuple[bool, list[str]]:
-  """Zdejmuje wszystkie rangi z HIERARCHIA_RANG_LSC (wylot z kadry LSC)."""
+) -> bool:
+  """Zdejmuje wszystkie rangi z HIERARCHIA_RANG_LSC (lot z kadry LSC)."""
   do_zdjecia: list[discord.Role] = []
-  usuniete_nazwy: list[str] = []
 
-  for nazwa, role_id in HIERARCHIA_RANG_LSC:
+  for _, role_id in HIERARCHIA_RANG_LSC:
     rola = guild.get_role(role_id)
     if rola and rola in pracownik.roles:
       do_zdjecia.append(rola)
-      usuniete_nazwy.append(nazwa)
 
   if not do_zdjecia:
-    return False, []
+    return False
 
   try:
     await pracownik.remove_roles(
-        *do_zdjecia, reason=f"Wylot LSC przez {nadajacy.display_name}"
+        *do_zdjecia, reason=f"Lot LSC przez {nadajacy.display_name}"
     )
   except discord.Forbidden:
-    return False, usuniete_nazwy
+    return False
 
-  return True, usuniete_nazwy
+  return True
 
 
-def zbuduj_sekcje_podsumowania(
+def formatuj_sekcje_kadrowa(naglowek: str, pingi: list[str]) -> str:
+  """Formatuje pojedynczą sekcję w stylu zrzutu ekranu."""
+  return f"## {naglowek}\n{' '.join(pingi)}\n*Decyzja* <@&{ROL_PING_ZARZAD_ID}>"
+
+
+def zbuduj_podsumowanie_tygodniowe(
     awanse_pingi: list[str],
     degrady_pingi: list[str],
     loty_pingi: list[str],
 ) -> str:
-  """Buduje treść podsumowania dokładnie w stylu zrzutu ekranu."""
-  decyzja_linia = f"*Decyzja* <@&{ROL_PING_ZARZAD_ID}>"
+  """Buduje cotygodniowe podsumowanie AWANSE / DEGRADY / LOTY."""
   sekcje: list[str] = []
-
   if awanse_pingi:
-    sekcje.append(f"## AWANSE\n{' '.join(awanse_pingi)}\n{decyzja_linia}")
+    sekcje.append(formatuj_sekcje_kadrowa("AWANSE", awanse_pingi))
   if degrady_pingi:
-    sekcje.append(f"## DEGRADY\n{' '.join(degrady_pingi)}\n{decyzja_linia}")
+    sekcje.append(formatuj_sekcje_kadrowa("DEGRADY", degrady_pingi))
   if loty_pingi:
-    sekcje.append(f"## LOTY\n{' '.join(loty_pingi)}\n{decyzja_linia}")
-
+    sekcje.append(formatuj_sekcje_kadrowa("LOTY", loty_pingi))
   return "\n\n".join(sekcje)
 
 
@@ -729,7 +716,7 @@ async def on_ready():
 
 
 # ==============================================================================
-# 6. KOMENDY: PLUSY, MINUSY, AWANSE, DEGRADACJE, LOTY, PODSUMOWANIE, TICKETY
+# 6. KOMENDY: PLUSY, MINUSY, AWANSE, DEGRADACJE, LOT, PODSUMOWANIE, TICKETY
 # ==============================================================================
 @bot.tree.command(
     name="plus", description="[Zarząd] Nadaj +1 plusa wybranej osobie (LSC)"
@@ -935,19 +922,14 @@ async def minusy_cmd(
   await wyslij_log_kadrowy(interaction.guild, embed=embed)
 
 
-# --- AWANSE I DEGRADACJE PO ROLACH (POJEDYNCZE I GRUPOWE) + LOTY ---
+# --- AWANSE I DEGRADACJE PO ROLACH (POJEDYNCZE I GRUPOWE) + LOT + PODSUMOWANIE ---
 @bot.tree.command(
     name="awans",
     description="[Zarząd] Awansuj pracownika o 1 stopień w hierarchii ról LSC",
 )
-@app_commands.describe(
-    pracownik="Pracownik do awansu",
-    powod="Opcjonalny powód awansu",
-)
+@app_commands.describe(pracownik="Pracownik do awansu")
 async def awans_cmd(
-    interaction: discord.Interaction,
-    pracownik: discord.Member,
-    powod: str | None = None,
+    interaction: discord.Interaction, pracownik: discord.Member
 ):
   if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
@@ -957,20 +939,14 @@ async def awans_cmd(
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
     return
 
-  ok, info, stara_nazwa, nowa_nazwa = await przesun_range_pracownika(
+  ok, info = await przesun_range_pracownika(
       interaction.guild, pracownik, +1, interaction.user
   )
   if not ok:
     await interaction.response.send_message(f"❌ {info}", ephemeral=True)
     return
 
-  tresc = (
-      f"## AWANSE\n{pracownik.mention} *({stara_nazwa} ➔"
-      f" {nowa_nazwa})*\n*Decyzja* <@&{ROL_PING_ZARZAD_ID}>"
-  )
-  if powod and powod.strip():
-    tresc += f"\n*Powód:* {powod.strip()}"
-
+  tresc = formatuj_sekcje_kadrowa("AWANSE", [pracownik.mention])
   await interaction.response.send_message(
       content=tresc,
       allowed_mentions=discord.AllowedMentions(
@@ -988,12 +964,9 @@ async def awans_cmd(
     ),
 )
 @app_commands.describe(
-    osoby="Wklej pingi lub ID osób do awansu, np. @osoba1 @osoba2 @osoba3",
-    powod="Opcjonalny wspólny powód awansów",
+    osoby="Wklej pingi lub ID osób do awansu, np. @osoba1 @osoba2 @osoba3"
 )
-async def awansy_cmd(
-    interaction: discord.Interaction, osoby: str, powod: str | None = None
-):
+async def awansy_cmd(interaction: discord.Interaction, osoby: str):
   if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
         "❌ Tylko **Zarząd LSC** może awansować pracowników.", ephemeral=True
@@ -1014,7 +987,7 @@ async def awansy_cmd(
   bledy: list[str] = []
 
   for m in members:
-    ok, info, _, _ = await przesun_range_pracownika(
+    ok, info = await przesun_range_pracownika(
         interaction.guild, m, +1, interaction.user
     )
     if ok:
@@ -1024,17 +997,13 @@ async def awansy_cmd(
 
   if not awansowani:
     await interaction.response.send_message(
-        "❌ Nikogo nie udało się awansować:\n" + "\n".join(f"• {b}" for b in bledy),
+        "❌ Nikogo nie udało się awansować:\n"
+        + "\n".join(f"• {b}" for b in bledy),
         ephemeral=True,
     )
     return
 
-  tresc = (
-      f"## AWANSE\n{' '.join(awansowani)}\n*Decyzja* <@&{ROL_PING_ZARZAD_ID}>"
-  )
-  if powod and powod.strip():
-    tresc += f"\n*Powód:* {powod.strip()}"
-
+  tresc = formatuj_sekcje_kadrowa("AWANSE", awansowani)
   await interaction.response.send_message(
       content=tresc,
       allowed_mentions=discord.AllowedMentions(
@@ -1054,14 +1023,9 @@ async def awansy_cmd(
     name="degrad",
     description="[Zarząd] Zdegraduj pracownika o 1 stopień w hierarchii ról LSC",
 )
-@app_commands.describe(
-    pracownik="Pracownik do degradacji",
-    powod="Opcjonalny powód degradacji",
-)
+@app_commands.describe(pracownik="Pracownik do degradacji")
 async def degrad_cmd(
-    interaction: discord.Interaction,
-    pracownik: discord.Member,
-    powod: str | None = None,
+    interaction: discord.Interaction, pracownik: discord.Member
 ):
   if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
@@ -1071,20 +1035,14 @@ async def degrad_cmd(
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
     return
 
-  ok, info, stara_nazwa, nowa_nazwa = await przesun_range_pracownika(
+  ok, info = await przesun_range_pracownika(
       interaction.guild, pracownik, -1, interaction.user
   )
   if not ok:
     await interaction.response.send_message(f"❌ {info}", ephemeral=True)
     return
 
-  tresc = (
-      f"## DEGRADY\n{pracownik.mention} *({stara_nazwa} ➔"
-      f" {nowa_nazwa})*\n*Decyzja* <@&{ROL_PING_ZARZAD_ID}>"
-  )
-  if powod and powod.strip():
-    tresc += f"\n*Powód:* {powod.strip()}"
-
+  tresc = formatuj_sekcje_kadrowa("DEGRADY", [pracownik.mention])
   await interaction.response.send_message(
       content=tresc,
       allowed_mentions=discord.AllowedMentions(
@@ -1102,12 +1060,9 @@ async def degrad_cmd(
     ),
 )
 @app_commands.describe(
-    osoby="Wklej pingi lub ID osób do degradacji, np. @osoba1 @osoba2 @osoba3",
-    powod="Opcjonalny wspólny powód degradacji",
+    osoby="Wklej pingi lub ID osób do degradacji, np. @osoba1 @osoba2 @osoba3"
 )
-async def degrady_cmd(
-    interaction: discord.Interaction, osoby: str, powod: str | None = None
-):
+async def degrady_cmd(interaction: discord.Interaction, osoby: str):
   if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
         "❌ Tylko **Zarząd LSC** może degradować pracowników.", ephemeral=True
@@ -1128,7 +1083,7 @@ async def degrady_cmd(
   bledy: list[str] = []
 
   for m in members:
-    ok, info, _, _ = await przesun_range_pracownika(
+    ok, info = await przesun_range_pracownika(
         interaction.guild, m, -1, interaction.user
     )
     if ok:
@@ -1144,13 +1099,7 @@ async def degrady_cmd(
     )
     return
 
-  tresc = (
-      f"## DEGRADY\n{' '.join(zdegradowani)}\n*Decyzja*"
-      f" <@&{ROL_PING_ZARZAD_ID}>"
-  )
-  if powod and powod.strip():
-    tresc += f"\n*Powód:* {powod.strip()}"
-
+  tresc = formatuj_sekcje_kadrowa("DEGRADY", zdegradowani)
   await interaction.response.send_message(
       content=tresc,
       allowed_mentions=discord.AllowedMentions(
@@ -1171,15 +1120,8 @@ async def degrady_cmd(
     name="lot",
     description="[Zarząd] Zdejmij rangi pracownicze LSC wybranej osobie (LOT)",
 )
-@app_commands.describe(
-    pracownik="Pracownik wylatujący z kadry LSC",
-    powod="Opcjonalny powód",
-)
-async def lot_cmd(
-    interaction: discord.Interaction,
-    pracownik: discord.Member,
-    powod: str | None = None,
-):
+@app_commands.describe(pracownik="Pracownik wylatujący z kadry LSC")
+async def lot_cmd(interaction: discord.Interaction, pracownik: discord.Member):
   if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
         "❌ Tylko **Zarząd LSC** może przeprowadzać loty.", ephemeral=True
@@ -1188,7 +1130,7 @@ async def lot_cmd(
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
     return
 
-  ok, _ = await zdejmij_role_z_hierarchii(
+  ok = await zdejmij_role_z_hierarchii(
       interaction.guild, pracownik, interaction.user
   )
   if not ok:
@@ -1199,67 +1141,7 @@ async def lot_cmd(
     )
     return
 
-  tresc = f"## LOTY\n{pracownik.mention}\n*Decyzja* <@&{ROL_PING_ZARZAD_ID}>"
-  if powod and powod.strip():
-    tresc += f"\n*Powód:* {powod.strip()}"
-
-  await interaction.response.send_message(
-      content=tresc,
-      allowed_mentions=discord.AllowedMentions(
-          users=True, roles=True, everyone=False
-      ),
-  )
-  await wyslij_log_kadrowy(interaction.guild, content=tresc)
-
-
-@bot.tree.command(
-    name="loty",
-    description="[Zarząd] Zdejmij rangi pracownicze LSC wielu osobom naraz (LOTY)",
-)
-@app_commands.describe(
-    osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
-    powod="Opcjonalny wspólny powód",
-)
-async def loty_cmd(
-    interaction: discord.Interaction, osoby: str, powod: str | None = None
-):
-  if not czy_zarzad(interaction.user):
-    await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może przeprowadzać loty.", ephemeral=True
-    )
-    return
-  if not interaction.guild or not isinstance(interaction.user, discord.Member):
-    return
-
-  members = wyodrebnij_wielu_czlonkow(osoby, interaction.guild)
-  if not members:
-    await interaction.response.send_message(
-        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID.",
-        ephemeral=True,
-    )
-    return
-
-  wylatujacy: list[str] = []
-  for m in members:
-    ok, _ = await zdejmij_role_z_hierarchii(
-        interaction.guild, m, interaction.user
-    )
-    if ok:
-      wylatujacy.append(m.mention)
-
-  pingi = wylatujacy if wylatujacy else wyodrebnij_pingi_lub_id(osoby)
-  if not pingi:
-    await interaction.response.send_message(
-        "❌ Nie podano poprawnych osób.", ephemeral=True
-    )
-    return
-
-  tresc = (
-      f"## LOTY\n{' '.join(pingi)}\n*Decyzja* <@&{ROL_PING_ZARZAD_ID}>"
-  )
-  if powod and powod.strip():
-    tresc += f"\n*Powód:* {powod.strip()}"
-
+  tresc = formatuj_sekcje_kadrowa("LOTY", [pracownik.mention])
   await interaction.response.send_message(
       content=tresc,
       allowed_mentions=discord.AllowedMentions(
@@ -1305,7 +1187,7 @@ async def podsumowanie_cmd(
     )
     return
 
-  tresc = zbuduj_sekcje_podsumowania(
+  tresc = zbuduj_podsumowanie_tygodniowe(
       awanse_lista, degrady_lista, loty_lista
   )
   await interaction.response.send_message(
