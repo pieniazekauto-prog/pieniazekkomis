@@ -391,11 +391,12 @@ async def utworz_kanal_ticketu_lsc(
     prefiks = "raport"
     nazwa_kategorii = "📋 Raporty LSC"
     tytul = "📋 LSC | OsloRP × TICKET RAPORT"
+    naglowek_wiadomosci = (
+        f"{interaction.user.mention} • <@&{ROL_PING_ZARZAD_ID}>\n"
+        "> 🔧 **WYŚLIJ TUTAJ SCREENA PRZYJĘTEGO PODANIA** 🔧\n"
+        "> 🔧 **WPISZ `!odznaka` , ABY WYŚWIETLIĆ WIĘCEJ INFORMACJI!** 🔧"
+    )
     opis = (
-        f"Witaj {interaction.user.mention}! Zgłoszenie przejęte przez system"
-        f" **Zarządu LSC** (<@&{ROL_PING_ZARZAD_ID}>).\n\n"
-        f"> **Imię i nazwisko IC:** `{imie_nazwisko_ic or 'Nie podano'}`\n"
-        "> **Wyślij tutaj zrzut ekranu przyjętego podania!**\n\n"
         "**WZÓR NA RAPORTY**\n"
         "```text\n"
         "Data:\n"
@@ -410,10 +411,9 @@ async def utworz_kanal_ticketu_lsc(
     prefiks = "skarga"
     nazwa_kategorii = "⚖️ Skargi i Zgłoszenia LSC"
     tytul = "⚖️ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE"
+    naglowek_wiadomosci = f"{interaction.user.mention} • <@&{ROL_PING_ZARZAD_ID}>"
     opis = (
-        f"Witaj {interaction.user.mention}! Sprawa skierowana do **Zarządu LSC**"
-        f" (<@&{ROL_PING_ZARZAD_ID}>).\n\n"
-        "**Skarga — zastosuj się do poniższego wzoru:**\n"
+        "Skarga — zastosuj się do wzoru:\n\n"
         "> **Data:** *kiedy wydarzyła się zgłaszana sytuacja*\n"
         "> **Osoba Zgłaszająca:** \n"
         "> **Osoba Zgłaszana:** \n"
@@ -425,8 +425,8 @@ async def utworz_kanal_ticketu_lsc(
     prefiks = "zarzad"
     nazwa_kategorii = "👑 Kontakt Zarząd LSC"
     tytul = "👑 LSC | OsloRP × KONTAKT ZARZĄD"
+    naglowek_wiadomosci = f"{interaction.user.mention} • <@&{ROL_PING_ZARZAD_ID}>"
     opis = (
-        f"Witaj {interaction.user.mention}!\n\n"
         "**Opisz dokładnie sprawę, z którą kontaktujesz się z Zarządem LSC.**\n"
         "> Podaj konkrety, nick/ID IC oraz wszystkie istotne informacje,"
         " aby Zarząd mógł sprawnie rozpatrzyć zgłoszenie."
@@ -485,12 +485,18 @@ async def utworz_kanal_ticketu_lsc(
       color=kolor,
       timestamp=datetime.now(),
   )
+  if kategoria_key == "raport" and imie_nazwisko_ic:
+    embed.add_field(
+        name="Imię i nazwisko IC",
+        value=f"```{imie_nazwisko_ic}```",
+        inline=False,
+    )
   embed.set_footer(
       text="OSLORP • LSC • Zarządzanie ticketem przyciskami poniżej"
   )
 
   await kanal.send(
-      content=f"{interaction.user.mention} • <@&{ROL_PING_ZARZAD_ID}>",
+      content=naglowek_wiadomosci,
       embed=embed,
       view=PanelAkcjiTicketuView(),
       allowed_mentions=discord.AllowedMentions(
