@@ -16,7 +16,7 @@ app = Flask("")
 
 @app.route("/")
 def home():
-  return "LSC Plusy/Minusy & Tickety Bot działa 24/7!"
+  return "LSC Kadra & Tickety Bot działa 24/7!"
 
 
 def run_flask():
@@ -38,25 +38,59 @@ intents.members = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# Role Zarządu LSC (uprawnione do plusów, minusów i obsługi ticketów)
+# Role Zarządu LSC (uprawnione do plusów, minusów, pochwał i obsługi ticketów)
 ROLE_ZARZADU = {
     1143211475637387407,  # Zarząd LSC
 }
 ROL_PING_ZARZAD_ID = 1143211475637387407
 
-# Opcjonalny kanał logów (None = brak osobnego kanału logów)
-KANAL_LOGI_ID: int | None = None
+# Kanały docelowe LSC
+KANAL_PLUSY_MINUSY_POCHWALY_ID = 1104249549075251270
+KANAL_LOGI_KOMEND_ID = 1574058576064815256
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
 BANNER_TICKETY_URL: str | None = None
 
-# Lekki stan w pamięci (bez zewnętrznych baz/plików): {user_id: liczba}
-plusy_pracownikow: dict[int, int] = {}
-minusy_pracownikow: dict[int, int] = {}
+# Role plusów (indeks 0 = 1+, indeks 19 = 20+, limit 20/20)
+ROLE_PLUSOW: list[tuple[int, int]] = [
+    (1, 1312836984279928935),
+    (2, 1312837295128182904),
+    (3, 1312837297820930100),
+    (4, 1312837301478490183),
+    (5, 1312838647053029448),
+    (6, 1312838658872840244),
+    (7, 1312838666938224670),
+    (8, 1312838669161468046),
+    (9, 1312838671879241770),
+    (10, 1312838674454417599),
+    (11, 1312838676275007508),
+    (12, 1312838679106031657),
+    (13, 1312838681479872603),
+    (14, 1312838683615039499),
+    (15, 1312838686483943514),
+    (16, 1574055740794998804),
+    (17, 1574055752174149742),
+    (18, 1574055761363869766),
+    (19, 1574055775008063488),
+    (20, 1574055767743668384),
+]
+
+# Role minusów (-1/3 .. -3/3)
+ROLE_MINUSOW: list[tuple[int, str, int]] = [
+    (1, "-1/3", 1112439531505987665),
+    (2, "-2/3", 1112439530499362876),
+    (3, "-3/3", 1112439529538863245),
+]
+
+# Role pochwał (1/2, 2/2)
+ROLE_POCHWAL: list[tuple[int, str, int]] = [
+    (1, "1/2", 1417573452805570701),
+    (2, "2/2", 1417573797170516008),
+]
 
 
 # ==============================================================================
-# 3. FUNKCJE POMOCNICZE
+# 3. FUNKCJE POMOCNICZE I LOGIKA RÓL
 # ==============================================================================
 def czy_zarzad(user: discord.abc.User | discord.Member) -> bool:
   if not isinstance(user, discord.Member):
@@ -88,20 +122,273 @@ def wyodrebnij_wielu_czlonkow(
 
 
 def czysta_wartosc_kodu(tekst: str) -> str:
-  """Czyści tekst do bezpiecznego inline code blocka w Discordzie."""
   czysty = tekst.replace("`", "'").replace("\n", " ").strip()
   return czysty if czysty else "Brak"
 
 
-async def wyslij_log(guild: discord.Guild | None, embed: discord.Embed):
-  if not guild or not KANAL_LOGI_ID:
+async def wyslij_do_kanalu_pmp(
+    guild: discord.Guild | None,
+    content: str | None = None,
+    embed: discord.Embed | None = None,
+):
+  if not guild:
     return
-  ch = guild.get_channel(KANAL_LOGI_ID)
+  ch = guild.get_channel(KANAL_PLUSY_MINUSY_POCHWALY_ID)
   if isinstance(ch, discord.TextChannel):
     try:
-      await ch.send(embed=embed)
+      await ch.send(
+          content=content,
+          embed=embed,
+          allowed_mentions=discord.AllowedMentions(
+              users=True, roles=False, everyone=False
+          ),
+      )
     except Exception as e:
-      print(f"Błąd wysyłania logu: {e}")
+      print(f"Błąd wysyłania na kanał plusy/minusy/pochwały: {e}")
+
+
+async def wyslij_log_komendy(
+    guild: discord.Guild | None,
+    wywolujacy: discord.Member,
+    komenda: str,
+    szczegoly: str,
+):
+  if not guild:
+    return
+  ch = guild.get_channel(KANAL_LOGI_KOMEND_ID)
+  if isinstance(ch, discord.TextChannel):
+    embed = discord.Embed(
+        title="🛠️ LOG KOMENDY • LSC (OSLORP)",
+        description=szczegoly,
+        color=discord.Color.blurple(),
+        timestamp=datetime.now(),
+    )
+    embed.add_field(name="👑 Użył", value=wywolujacy.mention, inline=True)
+    embed.add_field(name="⌨️ Komenda", value=f"`/{komenda}`", inline=True)
+    embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Logi Komend")
+    try:
+      await ch.send(
+          embed=embed,
+          allowed_mentions=discord.AllowedMentions(
+              users=False, roles=False, everyone=False
+          ),
+      )
+    except Exception as e:
+      print(f"Błąd wysyłania logu komendy: {e}")
+
+
+async def nadaj_kolejny_plus_pracownikowi(
+    guild: discord.Guild,
+    pracownik: discord.Member,
+    nadajacy: discord.Member,
+) -> tuple[bool, int, str]:
+  """
+    Czyta aktualną rolę plusa (1..20), zdejmuje starą rolę plusa i nadaje o 1 wyżej.
+    Jeśli pracownik nie ma żadnej roli plusa, nadaje 1+.
+    Zwraca: (czy_przyznano, aktualny_stan_plusow, komunikat_statusu)
+    """
+  user_role_ids = {r.id for r in pracownik.roles}
+  obecny_poziom = 0
+  for poziom, role_id in ROLE_PLUSOW:
+    if role_id in user_role_ids and poziom > obecny_poziom:
+      obecny_poziom = poziom
+
+  if obecny_poziom >= 20:
+    return False, 20, "Limit 20/20 plusów osiągnięty"
+
+  nowy_poziom = obecny_poziom + 1
+  nowa_rola_id = dict(ROLE_PLUSOW)[nowy_poziom]
+  nowa_rola = guild.get_role(nowa_rola_id)
+  if not nowa_rola:
+    return (
+        False,
+        obecny_poziom,
+        f"Brak roli dla {nowy_poziom}+ na serwerze",
+    )
+
+  role_do_zdjecia: list[discord.Role] = []
+  for poziom, role_id in ROLE_PLUSOW:
+    if poziom != nowy_poziom and role_id in user_role_ids:
+      rola = guild.get_role(role_id)
+      if rola:
+        role_do_zdjecia.append(rola)
+
+  try:
+    if role_do_zdjecia:
+      await pracownik.remove_roles(
+          *role_do_zdjecia,
+          reason=f"Zmiana plusa na {nowy_poziom}+ przez {nadajacy.display_name}",
+      )
+    if nowa_rola not in pracownik.roles:
+      await pracownik.add_roles(
+          nowa_rola,
+          reason=f"Nadanie plusa {nowy_poziom}+ przez {nadajacy.display_name}",
+      )
+  except discord.Forbidden:
+    return False, obecny_poziom, "Brak uprawnień bota do zmiany ról"
+
+  return True, nowy_poziom, f"Nadano {nowy_poziom}+"
+
+
+async def nadaj_kolejny_minus_pracownikowi(
+    guild: discord.Guild,
+    pracownik: discord.Member,
+    nadajacy: discord.Member,
+) -> tuple[bool, int, str, str]:
+  """
+    Czyta aktualną rolę minusa (-1/3 .. -3/3), zdejmuje starą i nadaje kolejną.
+    Zwraca: (czy_przyznano, poziom_1_do_3, etykieta, komunikat_statusu)
+    """
+  user_role_ids = {r.id for r in pracownik.roles}
+  obecny_poziom = 0
+  obecna_etykieta = "0/3"
+  for poziom, etykieta, role_id in ROLE_MINUSOW:
+    if role_id in user_role_ids and poziom > obecny_poziom:
+      obecny_poziom = poziom
+      obecna_etykieta = etykieta
+
+  if obecny_poziom >= 3:
+    return (
+        False,
+        3,
+        "-3/3",
+        "Pracownik posiada już maksymalny próg -3/3 minusów",
+    )
+
+  nowy_poziom = obecny_poziom + 1
+  nowa_etykieta, nowa_rola_id = next(
+      (etykieta, rid)
+      for p, etykieta, rid in ROLE_MINUSOW
+      if p == nowy_poziom
+  )
+  nowa_rola = guild.get_role(nowa_rola_id)
+  if not nowa_rola:
+    return (
+        False,
+        obecny_poziom,
+        obecna_etykieta,
+        f"Brak roli dla {nowa_etykieta} na serwerze",
+    )
+
+  role_do_zdjecia: list[discord.Role] = []
+  for poziom, _, role_id in ROLE_MINUSOW:
+    if poziom != nowy_poziom and role_id in user_role_ids:
+      rola = guild.get_role(role_id)
+      if rola:
+        role_do_zdjecia.append(rola)
+
+  try:
+    if role_do_zdjecia:
+      await pracownik.remove_roles(
+          *role_do_zdjecia,
+          reason=f"Zmiana minusa na {nowa_etykieta} przez {nadajacy.display_name}",
+      )
+    if nowa_rola not in pracownik.roles:
+      await pracownik.add_roles(
+          nowa_rola,
+          reason=f"Nadanie minusa {nowa_etykieta} przez {nadajacy.display_name}",
+      )
+  except discord.Forbidden:
+    return (
+        False,
+        obecny_poziom,
+        obecna_etykieta,
+        "Brak uprawnień bota do zmiany ról",
+    )
+
+  return True, nowy_poziom, nowa_etykieta, f"Nadano {nowa_etykieta}"
+
+
+async def nadaj_kolejna_pochwale_pracownikowi(
+    guild: discord.Guild,
+    pracownik: discord.Member,
+    nadajacy: discord.Member,
+) -> tuple[bool, int, str, bool, int, str]:
+  """
+    Czyta aktualną rolę pochwały (1/2, 2/2), odbiera poprzednią i nadaje wyższą.
+    Przy 2/2 automatycznie próbuje przyznać +1 plusa.
+    Zwraca: (czy_przyznano_pochwale, poziom_pochwaly, etykieta_pochwaly,
+             czy_dodano_plusa, stan_plusow, info_plusa)
+    """
+  user_role_ids = {r.id for r in pracownik.roles}
+  obecny_poziom = 0
+  obecna_etykieta = "0/2"
+  for poziom, etykieta, role_id in ROLE_POCHWAL:
+    if role_id in user_role_ids and poziom > obecny_poziom:
+      obecny_poziom = poziom
+      obecna_etykieta = etykieta
+
+  if obecny_poziom >= 2:
+    return (
+        False,
+        2,
+        "2/2",
+        False,
+        0,
+        "Pracownik posiada już maksymalny poziom pochwał 2/2",
+    )
+
+  nowy_poziom = obecny_poziom + 1
+  nowa_etykieta, nowa_rola_id = next(
+      (etykieta, rid)
+      for p, etykieta, rid in ROLE_POCHWAL
+      if p == nowy_poziom
+  )
+  nowa_rola = guild.get_role(nowa_rola_id)
+  if not nowa_rola:
+    return (
+        False,
+        obecny_poziom,
+        obecna_etykieta,
+        False,
+        0,
+        f"Brak roli dla pochwały {nowa_etykieta}",
+    )
+
+  role_do_zdjecia: list[discord.Role] = []
+  for poziom, _, role_id in ROLE_POCHWAL:
+    if poziom != nowy_poziom and role_id in user_role_ids:
+      rola = guild.get_role(role_id)
+      if rola:
+        role_do_zdjecia.append(rola)
+
+  try:
+    if role_do_zdjecia:
+      await pracownik.remove_roles(
+          *role_do_zdjecia,
+          reason=f"Zmiana pochwały na {nowa_etykieta} przez {nadajacy.display_name}",
+      )
+    if nowa_rola not in pracownik.roles:
+      await pracownik.add_roles(
+          nowa_rola,
+          reason=f"Nadanie pochwały {nowa_etykieta} przez {nadajacy.display_name}",
+      )
+  except discord.Forbidden:
+    return (
+        False,
+        obecny_poziom,
+        obecna_etykieta,
+        False,
+        0,
+        "Brak uprawnień bota do zmiany ról pochwał",
+    )
+
+  dodano_plusa = False
+  stan_plusow = 0
+  info_plusa = ""
+  if nowy_poziom == 2:
+    dodano_plusa, stan_plusow, info_plusa = (
+        await nadaj_kolejny_plus_pracownikowi(guild, pracownik, nadajacy)
+    )
+
+  return (
+      True,
+      nowy_poziom,
+      nowa_etykieta,
+      dodano_plusa,
+      stan_plusow,
+      info_plusa,
+  )
 
 
 # ==============================================================================
@@ -138,7 +425,7 @@ class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
 
     await interaction.channel.edit(name=czysta)
     await interaction.response.send_message(
-        f"✅ Zmieniono nazwę ticketu na **`{czysta}`**.", ephemeral=False
+        f"✅ Zmieniono nazwę ticketu na **`{czysta}`**.", ephemeral=True
     )
 
 
@@ -182,7 +469,7 @@ class DodajOsobeTicketModal(discord.ui.Modal, title="Dodaj osobę do ticketu"):
         attach_files=True,
     )
     await interaction.response.send_message(
-        f"✅ Dodano {target.mention} do ticketu.", ephemeral=False
+        f"✅ Dodano {target.mention} do ticketu.", ephemeral=True
     )
 
 
@@ -220,7 +507,7 @@ class UsunOsobeTicketModal(discord.ui.Modal, title="Usuń osobę z ticketu"):
     target = members[0]
     await interaction.channel.set_permissions(target, overwrite=None)
     await interaction.response.send_message(
-        f"🔒 Usunięto {target.mention} z ticketu.", ephemeral=False
+        f"🔒 Usunięto {target.mention} z ticketu.", ephemeral=True
     )
 
 
@@ -466,7 +753,9 @@ async def utworz_kanal_ticketu_lsc(
       )
 
   category = discord.utils.get(guild.categories, name=nazwa_kategorii)
-  baza_nazwy = imie_nazwisko_ic if imie_nazwisko_ic else interaction.user.display_name
+  baza_nazwy = (
+      imie_nazwisko_ic if imie_nazwisko_ic else interaction.user.display_name
+  )
   czysta_nazwa = re.sub(
       r"[^a-z0-9\-]+",
       "-",
@@ -595,7 +884,7 @@ async def on_ready():
   bot.add_view(PanelTworzeniaTicketowView())
   bot.add_view(PanelAkcjiTicketuView())
 
-  print(f"Zalogowano jako {bot.user} (LSC Plusy/Minusy & Tickety)")
+  print(f"Zalogowano jako {bot.user} (LSC Kadra & Tickety)")
   try:
     for guild in bot.guilds:
       bot.tree.clear_commands(guild=guild)
@@ -608,10 +897,11 @@ async def on_ready():
 
 
 # ==============================================================================
-# 6. KOMENDY: PLUS, PLUSY, MINUS, MINUSY + TICKETY
+# 6. KOMENDY: PLUSY, MINUSY, POCHWAŁY + TICKETY
 # ==============================================================================
 @bot.tree.command(
-    name="plus", description="[Zarząd] Nadaj +1 plusa wybranej osobie (LSC)"
+    name="plus",
+    description="[Zarząd] Nadaj +1 plusa (zdejmuje poprzednią rolę plusa, limit 20/20)",
 )
 @app_commands.describe(
     osoba="Pracownik, któremu nadajesz plusa",
@@ -625,23 +915,32 @@ async def plus_cmd(
         "❌ Tylko **Zarząd LSC** może nadawać plusy.", ephemeral=True
     )
     return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
 
-  plusy_pracownikow[osoba.id] = plusy_pracownikow.get(osoba.id, 0) + 1
-  stan = plusy_pracownikow[osoba.id]
+  ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
+      interaction.guild, osoba, interaction.user
+  )
   powod_czysty = czysta_wartosc_kodu(powod)
+
+  if not ok:
+    await interaction.response.send_message(
+        f"⚠️ Nie przyznano plusa dla {osoba.mention}: **{status}** (`{stan}/20`).",
+        ephemeral=True,
+    )
+    return
 
   opis = (
       "👤 **INFORMACJE O PRACOWNIKU**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"🪪 · **Pracownik:** {osoba.mention}\n"
       "➕ · **Nadano Plusów:** `1`\n"
-      f"⭐ · **Aktualny Stan Plusów:** `{stan}`\n"
+      f"⭐ · **Aktualny Stan Plusów:** `{stan}/20`\n"
       f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"👑 · **Przyznał:** {interaction.user.mention}"
   )
-
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × PLUSY",
       description=opis,
@@ -650,17 +949,22 @@ async def plus_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await interaction.response.send_message(
-      content=osoba.mention,
-      embed=embed,
-      allowed_mentions=discord.AllowedMentions(users=True),
+  await wyslij_do_kanalu_pmp(interaction.guild, content=osoba.mention, embed=embed)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "plus",
+      f"Osoba: {osoba.mention} | Stan: `{stan}/20` | Powód: `{powod_czysty}`",
   )
-  await wyslij_log(interaction.guild, embed)
+  await interaction.response.send_message(
+      f"✅ Przyznano +1 plusa dla {osoba.mention} (`{stan}/20`).",
+      ephemeral=True,
+  )
 
 
 @bot.tree.command(
     name="plusy",
-    description="[Zarząd] Nadaj +1 plusa wielu osobom naraz (LSC)",
+    description="[Zarząd] Nadaj +1 plusa wielu osobom naraz (limit 20/20)",
 )
 @app_commands.describe(
     osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
@@ -674,23 +978,36 @@ async def plusy_cmd(
         "❌ Tylko **Zarząd LSC** może nadawać plusy.", ephemeral=True
     )
     return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
 
   members = wyodrebnij_wielu_czlonkow(osoby, interaction.guild)
   if not members:
     await interaction.response.send_message(
-        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID"
-        " użytkowników.",
+        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID.",
         ephemeral=True,
     )
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
-  linie_osob: list[str] = []
+  przyznani: list[str] = []
+  pominieti: list[str] = []
+
   for m in members:
-    plusy_pracownikow[m.id] = plusy_pracownikow.get(m.id, 0) + 1
-    linie_osob.append(
-        f"⭐ · {m.mention} — aktualnie: `{plusy_pracownikow[m.id]}`"
+    ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
+        interaction.guild, m, interaction.user
     )
+    if ok:
+      przyznani.append(f"⭐ · {m.mention} — stan: `{stan}/20`")
+    else:
+      pominieti.append(f"• {m.mention} ({status} — `{stan}/20`)")
+
+  if not przyznani:
+    await interaction.response.send_message(
+        "⚠️ Nikomu nie przyznano plusa:\n" + "\n".join(pominieti),
+        ephemeral=True,
+    )
+    return
 
   pings = " ".join(m.mention for m in members)
   opis = (
@@ -698,13 +1015,12 @@ async def plusy_cmd(
       "━━━━━━━━━━━━━━━━━━━━\n"
       "➕ · **Nadano Plusów:** `1` / osoba\n"
       f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
-      + "\n".join(linie_osob)
+      + "\n".join(przyznani)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"👑 · **Przyznał:** {interaction.user.mention}"
   )
-
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE",
       description=opis,
@@ -713,16 +1029,26 @@ async def plusy_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await interaction.response.send_message(
-      content=pings,
-      embed=embed,
-      allowed_mentions=discord.AllowedMentions(users=True),
+  await wyslij_do_kanalu_pmp(interaction.guild, content=pings, embed=embed)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "plusy",
+      f"Przyznano dla {len(przyznani)} os. | Powód: `{powod_czysty}`",
   )
-  await wyslij_log(interaction.guild, embed)
+
+  info_dod = (
+      "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
+  )
+  await interaction.response.send_message(
+      f"✅ Wysłano plusy dla **{len(przyznani)}** osób.{info_dod}",
+      ephemeral=True,
+  )
 
 
 @bot.tree.command(
-    name="minus", description="[Zarząd] Nadaj +1 minusa wybranej osobie (LSC)"
+    name="minus",
+    description="[Zarząd] Nadaj kolejny próg minusa (-1/3, -2/3, -3/3)",
 )
 @app_commands.describe(
     osoba="Pracownik, któremu nadajesz minusa",
@@ -736,23 +1062,37 @@ async def minus_cmd(
         "❌ Tylko **Zarząd LSC** może nadawać minusy.", ephemeral=True
     )
     return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
 
-  minusy_pracownikow[osoba.id] = minusy_pracownikow.get(osoba.id, 0) + 1
-  stan = minusy_pracownikow[osoba.id]
+  ok, poziom, etykieta, status = await nadaj_kolejny_minus_pracownikowi(
+      interaction.guild, osoba, interaction.user
+  )
   powod_czysty = czysta_wartosc_kodu(powod)
 
+  if not ok:
+    await interaction.response.send_message(
+        f"⚠️ Nie przyznano minusa dla {osoba.mention}: **{status}**.",
+        ephemeral=True,
+    )
+    return
+
+  uwaga_degrad = (
+      "\n🚨 · **UWAGA:** Pracownik osiągnął **`-3/3`** minusów — **wymagana"
+      " degradacja**!"
+      if poziom == 3
+      else ""
+  )
   opis = (
       "👤 **INFORMACJE O PRACOWNIKU**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"🪪 · **Pracownik:** {osoba.mention}\n"
-      "➖ · **Nadano Minusów:** `1`\n"
-      f"🔻 · **Aktualny Stan Minusów:** `{stan}`\n"
-      f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
+      f"🔻 · **Aktualny Próg Minusów:** `{etykieta}`\n"
+      f"📝 · **Powód Nadania:** `{powod_czysty}`{uwaga_degrad}\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"👑 · **Przyznał:** {interaction.user.mention}"
   )
-
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × MINUSY",
       description=opis,
@@ -761,17 +1101,21 @@ async def minus_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await interaction.response.send_message(
-      content=osoba.mention,
-      embed=embed,
-      allowed_mentions=discord.AllowedMentions(users=True),
+  await wyslij_do_kanalu_pmp(interaction.guild, content=osoba.mention, embed=embed)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "minus",
+      f"Osoba: {osoba.mention} | Próg: `{etykieta}` | Powód: `{powod_czysty}`",
   )
-  await wyslij_log(interaction.guild, embed)
+  await interaction.response.send_message(
+      f"✅ Nadano próg `{etykieta}` dla {osoba.mention}.", ephemeral=True
+  )
 
 
 @bot.tree.command(
     name="minusy",
-    description="[Zarząd] Nadaj +1 minusa wielu osobom naraz (LSC)",
+    description="[Zarząd] Nadaj kolejny próg minusa wielu osobom naraz",
 )
 @app_commands.describe(
     osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
@@ -785,37 +1129,58 @@ async def minusy_cmd(
         "❌ Tylko **Zarząd LSC** może nadawać minusy.", ephemeral=True
     )
     return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
 
   members = wyodrebnij_wielu_czlonkow(osoby, interaction.guild)
   if not members:
     await interaction.response.send_message(
-        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID"
-        " użytkowników.",
+        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID.",
         ephemeral=True,
     )
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
-  linie_osob: list[str] = []
-  for m in members:
-    minusy_pracownikow[m.id] = minusy_pracownikow.get(m.id, 0) + 1
-    linie_osob.append(
-        f"🔻 · {m.mention} — aktualnie: `{minusy_pracownikow[m.id]}`"
-    )
+  przyznani: list[str] = []
+  pominieti: list[str] = []
+  ma_trzy_minusy = False
 
+  for m in members:
+    ok, poziom, etykieta, status = await nadaj_kolejny_minus_pracownikowi(
+        interaction.guild, m, interaction.user
+    )
+    if ok:
+      dopisek_3 = " — **DEGRAD (`-3/3`)!**" if poziom == 3 else ""
+      if poziom == 3:
+        ma_trzy_minusy = True
+      przyznani.append(f"🔻 · {m.mention} — próg: `{etykieta}`{dopisek_3}")
+    else:
+      pominieti.append(f"• {m.mention} ({status})")
+
+  if not przyznani:
+    await interaction.response.send_message(
+        "⚠️ Nikomu nie przyznano minusa:\n" + "\n".join(pominieti),
+        ephemeral=True,
+    )
+    return
+
+  uwaga_degrad = (
+      "\n🚨 · **UWAGA:** Wśród oznaczonych są osoby z **`-3/3`** minusów —"
+      " **należy nadać degradację**!"
+      if ma_trzy_minusy
+      else ""
+  )
   pings = " ".join(m.mention for m in members)
   opis = (
       "👥 **INFORMACJE O PRACOWNIKACH**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
-      "➖ · **Nadano Minusów:** `1` / osoba\n"
-      f"📝 · **Powód Nadania:** `{powod_czysty}`\n\n"
-      + "\n".join(linie_osob)
+      f"📝 · **Powód Nadania:** `{powod_czysty}`{uwaga_degrad}\n\n"
+      + "\n".join(przyznani)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       "━━━━━━━━━━━━━━━━━━━━\n"
       f"👑 · **Przyznał:** {interaction.user.mention}"
   )
-
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × MINUSY GRUPOWE",
       description=opis,
@@ -824,12 +1189,209 @@ async def minusy_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await interaction.response.send_message(
-      content=pings,
-      embed=embed,
-      allowed_mentions=discord.AllowedMentions(users=True),
+  await wyslij_do_kanalu_pmp(interaction.guild, content=pings, embed=embed)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "minusy",
+      f"Przyznano dla {len(przyznani)} os. | Powód: `{powod_czysty}`",
   )
-  await wyslij_log(interaction.guild, embed)
+
+  info_dod = (
+      "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
+  )
+  await interaction.response.send_message(
+      f"✅ Wysłano minusy dla **{len(przyznani)}** osób.{info_dod}",
+      ephemeral=True,
+  )
+
+
+@bot.tree.command(
+    name="pochwala",
+    description="[Zarząd] Nadaj pochwałę (1/2 lub 2/2; przy 2/2 przyznaje +1 plusa)",
+)
+@app_commands.describe(
+    osoba="Pracownik, któremu nadajesz pochwałę",
+    powod="Powód przyznania pochwały",
+)
+async def pochwala_cmd(
+    interaction: discord.Interaction, osoba: discord.Member, powod: str
+):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może nadawać pochwały.", ephemeral=True
+    )
+    return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
+
+  (
+      ok,
+      poziom,
+      etykieta,
+      dodano_plusa,
+      stan_plusow,
+      info_plusa,
+  ) = await nadaj_kolejna_pochwale_pracownikowi(
+      interaction.guild, osoba, interaction.user
+  )
+  powod_czysty = czysta_wartosc_kodu(powod)
+
+  if not ok:
+    await interaction.response.send_message(
+        f"⚠️ Nie przyznano pochwały dla {osoba.mention}: **{info_plusa}**.",
+        ephemeral=True,
+    )
+    return
+
+  info_2_na_2 = ""
+  if poziom == 2:
+    if dodano_plusa:
+      info_2_na_2 = (
+          "\n⭐ · **POCHWAŁA 2/2:** Osiągnięto pełne `2/2` pochwał —"
+          f" **przyznano +1 plusa** (aktualnie `{stan_plusow}/20`)!"
+      )
+    else:
+      info_2_na_2 = (
+          "\n⭐ · **POCHWAŁA 2/2:** Osiągnięto pełne `2/2` pochwał"
+          f" (*plus nieprzyznany: {info_plusa}*)."
+      )
+
+  opis = (
+      "👤 **INFORMACJE O PRACOWNIKU**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"🪪 · **Pracownik:** {osoba.mention}\n"
+      f"🏅 · **Poziom Pochwały:** `{etykieta}`\n"
+      f"📝 · **Powód Nadania:** `{powod_czysty}`{info_2_na_2}\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"👑 · **Przyznał:** {interaction.user.mention}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × POCHWAŁY",
+      description=opis,
+      color=discord.Color.from_str("#3498DB"),
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(interaction.guild, content=osoba.mention, embed=embed)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "pochwala",
+      (
+          f"Osoba: {osoba.mention} | Pochwała: `{etykieta}` | Plus: `{dodano_plusa}`"
+          f" | Powód: `{powod_czysty}`"
+      ),
+  )
+  await interaction.response.send_message(
+      f"✅ Nadano pochwałę `{etykieta}` dla {osoba.mention}.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="pochwaly",
+    description="[Zarząd] Nadaj pochwałę wielu osobom naraz (1/2 lub 2/2)",
+)
+@app_commands.describe(
+    osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
+    powod="Wspólny powód przyznania pochwał",
+)
+async def pochwaly_cmd(
+    interaction: discord.Interaction, osoby: str, powod: str
+):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może nadawać pochwały.", ephemeral=True
+    )
+    return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
+
+  members = wyodrebnij_wielu_czlonkow(osoby, interaction.guild)
+  if not members:
+    await interaction.response.send_message(
+        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID.",
+        ephemeral=True,
+    )
+    return
+
+  powod_czysty = czysta_wartosc_kodu(powod)
+  przyznani: list[str] = []
+  pominieti: list[str] = []
+  byl_plus_z_pochwaly = False
+
+  for m in members:
+    (
+        ok,
+        poziom,
+        etykieta,
+        dodano_plusa,
+        stan_plusow,
+        info_plusa,
+    ) = await nadaj_kolejna_pochwale_pracownikowi(
+        interaction.guild, m, interaction.user
+    )
+    if ok:
+      dopisek_plus = ""
+      if poziom == 2:
+        if dodano_plusa:
+          byl_plus_z_pochwaly = True
+          dopisek_plus = f" — **+1 PLUS (`{stan_plusow}/20`)!**"
+        else:
+          dopisek_plus = f" (*plus: {info_plusa}*)"
+      przyznani.append(f"🏅 · {m.mention} — pochwała: `{etykieta}`{dopisek_plus}")
+    else:
+      pominieti.append(f"• {m.mention} ({info_plusa})")
+
+  if not przyznani:
+    await interaction.response.send_message(
+        "⚠️ Nikomu nie przyznano pochwały:\n" + "\n".join(pominieti),
+        ephemeral=True,
+    )
+    return
+
+  info_dod_embed = (
+      "\n⭐ · **INFO:** Pochwały na poziomie `2/2` automatycznie przyznały"
+      " **+1 plusa**!"
+      if byl_plus_z_pochwaly
+      else ""
+  )
+  pings = " ".join(m.mention for m in members)
+  opis = (
+      "👥 **INFORMACJE O PRACOWNIKACH**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"📝 · **Powód Nadania:** `{powod_czysty}`{info_dod_embed}\n\n"
+      + "\n".join(przyznani)
+      + "\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"👑 · **Przyznał:** {interaction.user.mention}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × POCHWAŁY GRUPOWE",
+      description=opis,
+      color=discord.Color.from_str("#3498DB"),
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(interaction.guild, content=pings, embed=embed)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "pochwaly",
+      f"Przyznano dla {len(przyznani)} os. | Powód: `{powod_czysty}`",
+  )
+
+  info_dod = (
+      "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
+  )
+  await interaction.response.send_message(
+      f"✅ Wysłano pochwały dla **{len(przyznani)}** osób.{info_dod}",
+      ephemeral=True,
+  )
 
 
 # --- KOMENDY TICKET TOOL ---
@@ -846,6 +1408,12 @@ async def ticket_panel_cmd(interaction: discord.Interaction):
 
   embed = zbuduj_embed_panelu_ticketow(interaction.guild)
   await interaction.channel.send(embed=embed, view=PanelTworzeniaTicketowView())
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "ticket_panel",
+      f"Wysłano panel ticketów na {interaction.channel.mention}",
+  )
   await interaction.response.send_message(
       "✅ Wysłano panel ticketów.", ephemeral=True
   )
@@ -872,8 +1440,14 @@ async def ticket_add_cmd(
       read_message_history=True,
       attach_files=True,
   )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "add",
+      f"Dodano {osoba.mention} do {interaction.channel.mention}",
+  )
   await interaction.response.send_message(
-      f"✅ Dodano {osoba.mention} do ticketu."
+      f"✅ Dodano {osoba.mention} do ticketu.", ephemeral=True
   )
 
 
@@ -892,8 +1466,14 @@ async def ticket_remove_cmd(
   if not isinstance(interaction.channel, discord.TextChannel):
     return
   await interaction.channel.set_permissions(osoba, overwrite=None)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "remove",
+      f"Usunięto {osoba.mention} z {interaction.channel.mention}",
+  )
   await interaction.response.send_message(
-      f"🔒 Usunięto {osoba.mention} z ticketu."
+      f"🔒 Usunięto {osoba.mention} z ticketu.", ephemeral=True
   )
 
 
@@ -916,8 +1496,14 @@ async def ticket_rename_cmd(interaction: discord.Interaction, nazwa: str):
     )
     return
   await interaction.channel.edit(name=czysta)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "rename",
+      f"Zmieniono nazwę kanału na `{czysta}`",
+  )
   await interaction.response.send_message(
-      f"✅ Zmieniono nazwę ticketu na **`{czysta}`**."
+      f"✅ Zmieniono nazwę ticketu na **`{czysta}`**.", ephemeral=True
   )
 
 
@@ -932,8 +1518,14 @@ async def ticket_close_cmd(interaction: discord.Interaction):
     return
   if not isinstance(interaction.channel, discord.TextChannel):
     return
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "close",
+      f"Zamknięto ticket `#{interaction.channel.name}`",
+  )
   await interaction.response.send_message(
-      "🔒 Ticket zostanie zamknięty za 3 sekundy..."
+      "🔒 Ticket zostanie zamknięty za 3 sekundy...", ephemeral=True
   )
   await asyncio.sleep(3)
   await interaction.channel.delete(
