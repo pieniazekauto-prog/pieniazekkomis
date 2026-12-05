@@ -104,6 +104,9 @@ ROLE_POCHWAL: list[tuple[int, str, int]] = [
     (2, "2/2", 1417573797170516008),
 ]
 
+# Aktywne zadania odliczania do zamknięcia ticketu: {channel_id: asyncio.Task}
+AKTYWNE_ZAMYKANIE_TICKETOW: dict[int, asyncio.Task] = {}
+
 
 # ==============================================================================
 # 3. FUNKCJE POMOCNICZE I LOGIKA RÓL
@@ -548,9 +551,13 @@ class CofnijMinusView(discord.ui.View):
 # ==============================================================================
 # 5. SYSTEM TICKETÓW W KATEGORII 1104250599878430790
 # ==============================================================================
+def normalizuj_nazwe_ticketu(nazwa: str) -> str:
+  return re.sub(r"[^a-z0-9\-_]+", "-", nazwa.lower()).strip("-")[:95]
+
+
 class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
   nowa_nazwa = discord.ui.TextInput(
-      label="Nowa nazwa kanału",
+      label="Nowa nazwa kanału / ticketu",
       placeholder="np. 162-xavier-malibu",
       required=True,
       max_length=80,
@@ -562,18 +569,16 @@ class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
           "❌ Tylko **Zarząd LSC** może zmienić nazwę ticketu.", ephemeral=True
       )
       return
-    if not isinstance(interaction.channel, discord.TextChannel):
+    if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
       await interaction.response.send_message(
-          "❌ Ta akcja działa tylko na kanale tekstowym.", ephemeral=True
+          "❌ Ta akcja działa tylko na kanale lub wątku ticketu.", ephemeral=True
       )
       return
 
-    czysta = re.sub(r"[^a-z0-9\-_]+", "-", self.nowa_nazwa.value.lower()).strip(
-        "-"
-    )
+    czysta = normalizuj_nazwe_ticketu(self.nowa_nazwa.value)
     if not czysta:
       await interaction.response.send_message(
-          "❌ Podaj poprawną nazwę kanału.", ephemeral=True
+          "❌ Podaj poprawną nazwę.", ephemeral=True
       )
       return
 
@@ -599,7 +604,7 @@ class DodajOsobeTicketModal(discord.ui.Modal, title="Dodaj osobę do ticketu"):
       )
       return
     if not interaction.guild or not isinstance(
-        interaction.channel, discord.TextChannel
+        interaction.channel, (discord.TextChannel, discord.Thread)
     ):
       await interaction.response.send_message(
           "❌ Ta akcja działa tylko na serwerze.", ephemeral=True
@@ -615,13 +620,16 @@ class DodajOsobeTicketModal(discord.ui.Modal, title="Dodaj osobę do ticketu"):
       return
 
     target = members[0]
-    await interaction.channel.set_permissions(
-        target,
-        view_channel=True,
-        send_messages=True,
-        read_message_history=True,
-        attach_files=True,
-    )
+    if isinstance(interaction.channel, discord.Thread):
+      await interaction.channel.add_user(target)
+    else:
+      await interaction.channel.set_permissions(
+          target,
+          view_channel=True,
+          send_messages=True,
+          read_message_history=True,
+          attach_files=True,
+      )
     await interaction.response.send_message(
         f"✅ Dodano {target.mention} do ticketu.", ephemeral=True
     )
@@ -643,7 +651,7 @@ class UsunOsobeTicketModal(discord.ui.Modal, title="Usuń osobę z ticketu"):
       )
       return
     if not interaction.guild or not isinstance(
-        interaction.channel, discord.TextChannel
+        interaction.channel, (discord.TextChannel, discord.Thread)
     ):
       await interaction.response.send_message(
           "❌ Ta akcja działa tylko na serwerze.", ephemeral=True
@@ -659,7 +667,10 @@ class UsunOsobeTicketModal(discord.ui.Modal, title="Usuń osobę z ticketu"):
       return
 
     target = members[0]
-    await interaction.channel.set_permissions(target, overwrite=None)
+    if isinstance(interaction.channel, discord.Thread):
+      await interaction.channel.remove_user(target)
+    else:
+      await interaction.channel.set_permissions(target, overwrite=None)
     await interaction.response.send_message(
         f"🔒 Usunięto {target.mention} z ticketu.", ephemeral=True
     )
@@ -687,17 +698,104 @@ class RaportDaneIcModal(
     )
 
 
-class PotwierdzZamkniecieTicketuView(discord.ui.View):
+# --- PODWÓJNE POTWIERDZENIE + ANULOWANIE W TRAKCIE ODLICZANIA ---
+class OdliczanieZamknieciaView(discord.ui.View):
+
+  def __init__(self, channel_id: int):
+    super().__init__(timeout=15)
+    self.channel_id = channel_id
+    self.anulowano = False
+
+  @discord.ui.button(
+      label="Anuluj zamykanie",
+      style=discord.ButtonStyle.secondary,
+      emoji="🛑",
+  )
+  async def anuluj_odliczanie(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_zarzad(interaction.user):
+      await interaction.response.send_message(
+          "❌ Tylko **Zarząd LSC** może anulować zamykanie ticketu.",
+          ephemeral=True,
+      )
+      return
+
+    self.anulowano = True
+    task = AKTYWNE_ZAMYKANIE_TICKETOW.pop(self.channel_id, None)
+    if task and not task.done():
+      task.cancel()
+
+    button.disabled = True
+    button.label = "Zamykanie anulowane"
+    await interaction.response.edit_message(
+        content=(
+            f"🛑 {interaction.user.mention} **anulował zamykanie ticketu**."
+            " Ticket pozostaje otwarty."
+        ),
+        view=self,
+    )
+
+
+async def uruchom_odliczanie_zamkniecia(
+    channel: discord.TextChannel | discord.Thread,
+    zarzadzajacy: discord.Member,
+    guild: discord.Guild | None,
+):
+  widok = OdliczanieZamknieciaView(channel.id)
+  msg = await channel.send(
+      content=(
+          f"🔒 {zarzadzajacy.mention} potwierdził zamknięcie — **ticket"
+          " zostanie zamknięty za 5 sekund.** Kliknij przycisk poniżej, aby"
+          " anulować."
+      ),
+      view=widok,
+  )
+
+  async def _zadanie():
+    try:
+      await asyncio.sleep(5)
+      if widok.anulowano:
+        return
+      await wyslij_log_komendy(
+          guild,
+          zarzadzajacy,
+          "close",
+          f"Zamknięto i usunięto ticket `#{channel.name}`",
+      )
+      await channel.delete(
+          reason=f"Ticket zamknięty przez {zarzadzajacy.display_name}"
+      )
+    except asyncio.CancelledError:
+      pass
+    except discord.Forbidden:
+      try:
+        await msg.edit(
+            content="❌ Bot nie ma uprawnień do usunięcia tego kanału.",
+            view=None,
+        )
+      except Exception:
+        pass
+    finally:
+      AKTYWNE_ZAMYKANIE_TICKETOW.pop(channel.id, None)
+
+  poprzednie = AKTYWNE_ZAMYKANIE_TICKETOW.pop(channel.id, None)
+  if poprzednie and not poprzednie.done():
+    poprzednie.cancel()
+  AKTYWNE_ZAMYKANIE_TICKETOW[channel.id] = asyncio.create_task(_zadanie())
+
+
+class DrugiePotwierdzenieZamknieciaView(discord.ui.View):
 
   def __init__(self):
     super().__init__(timeout=60)
 
   @discord.ui.button(
-      label="Potwierdź zamknięcie",
+      label="Tak, usuń ticket (2/2)",
       style=discord.ButtonStyle.danger,
       emoji="🗑️",
   )
-  async def potwierdz(
+  async def potwierdz_2(
       self, interaction: discord.Interaction, button: discord.ui.Button
   ):
     if not czy_zarzad(interaction.user):
@@ -705,27 +803,84 @@ class PotwierdzZamkniecieTicketuView(discord.ui.View):
           "❌ Tylko **Zarząd LSC** może zamknąć ticket.", ephemeral=True
       )
       return
-    if not isinstance(interaction.channel, discord.TextChannel):
+    if not isinstance(
+        interaction.channel, (discord.TextChannel, discord.Thread)
+    ) or not isinstance(interaction.user, discord.Member):
       return
 
-    await interaction.response.send_message("🔒 Zamykam ticket za 3 sekundy...")
-    await asyncio.sleep(3)
-    try:
-      await interaction.channel.delete(
-          reason=f"Ticket zamknięty przez {interaction.user.display_name}"
+    if interaction.channel.id in AKTYWNE_ZAMYKANIE_TICKETOW:
+      await interaction.response.edit_message(
+          content="⏳ Zamykanie tego ticketu jest już w toku.", view=None
       )
-    except discord.Forbidden:
-      pass
+      return
+
+    for child in self.children:
+      if isinstance(child, discord.ui.Button):
+        child.disabled = True
+
+    await interaction.response.edit_message(
+        content="✅ Potwierdzono dwukrotnie (2/2). Rozpoczęto 5s odliczanie na kanale.",
+        view=self,
+    )
+    await uruchom_odliczanie_zamkniecia(
+        interaction.channel, interaction.user, interaction.guild
+    )
 
   @discord.ui.button(
       label="Anuluj",
       style=discord.ButtonStyle.secondary,
+      emoji="✖️",
   )
-  async def anuluj(
+  async def anuluj_2(
       self, interaction: discord.Interaction, button: discord.ui.Button
   ):
+    for child in self.children:
+      if isinstance(child, discord.ui.Button):
+        child.disabled = True
     await interaction.response.edit_message(
-        content="👌 Anulowano zamykanie ticketu.", view=None
+        content="👌 Anulowano zamykanie ticketu.", view=self
+    )
+
+
+class PierwszePotwierdzenieZamknieciaView(discord.ui.View):
+
+  def __init__(self):
+    super().__init__(timeout=60)
+
+  @discord.ui.button(
+      label="Potwierdź (1/2)",
+      style=discord.ButtonStyle.danger,
+      emoji="⚠️",
+  )
+  async def potwierdz_1(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_zarzad(interaction.user):
+      await interaction.response.send_message(
+          "❌ Tylko **Zarząd LSC** może zamknąć ticket.", ephemeral=True
+      )
+      return
+    await interaction.response.edit_message(
+        content=(
+            "🚨 **Drugie potwierdzenie (2/2):** Czy na pewno chcesz trwale"
+            " usunąć ten ticket?"
+        ),
+        view=DrugiePotwierdzenieZamknieciaView(),
+    )
+
+  @discord.ui.button(
+      label="Anuluj",
+      style=discord.ButtonStyle.secondary,
+      emoji="✖️",
+  )
+  async def anuluj_1(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    for child in self.children:
+      if isinstance(child, discord.ui.Button):
+        child.disabled = True
+    await interaction.response.edit_message(
+        content="👌 Anulowano zamykanie ticketu.", view=self
     )
 
 
@@ -867,8 +1022,8 @@ class PanelAkcjiTicketuView(discord.ui.View):
       )
       return
     await interaction.response.send_message(
-        "⚠️ Czy na pewno chcesz zamknąć i usunąć ten ticket?",
-        view=PotwierdzZamkniecieTicketuView(),
+        "⚠️ **Pierwsze potwierdzenie (1/2):** Czy chcesz zamknąć ten ticket?",
+        view=PierwszePotwierdzenieZamknieciaView(),
         ephemeral=True,
     )
 
@@ -968,11 +1123,7 @@ async def utworz_ticket_lsc(
   baza_nazwy = (
       imie_nazwisko_ic if imie_nazwisko_ic else interaction.user.display_name
   )
-  czysta_nazwa = re.sub(
-      r"[^a-z0-9\-]+",
-      "-",
-      f"{prefiks}-{baza_nazwy.lower()}",
-  ).strip("-")[:90]
+  czysta_nazwa = normalizuj_nazwe_ticketu(f"{prefiks}-{baza_nazwy.lower()}")
   if not czysta_nazwa:
     czysta_nazwa = f"{prefiks}-{interaction.user.id}"
 
@@ -1634,6 +1785,11 @@ async def ticket_panel_cmd(interaction: discord.Interaction):
         "❌ Tylko **Zarząd LSC** może wysłać panel ticketów.", ephemeral=True
     )
     return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Komenda działa na kanale tekstowym lub w wątku.", ephemeral=True
+    )
+    return
 
   embed = zbuduj_embed_panelu_ticketow(interaction.guild)
   await interaction.channel.send(embed=embed, view=PanelTworzeniaTicketowView())
@@ -1660,15 +1816,18 @@ async def ticket_add_cmd(
         "❌ Brak uprawnień!", ephemeral=True
     )
     return
-  if not isinstance(interaction.channel, discord.TextChannel):
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
     return
-  await interaction.channel.set_permissions(
-      osoba,
-      view_channel=True,
-      send_messages=True,
-      read_message_history=True,
-      attach_files=True,
-  )
+  if isinstance(interaction.channel, discord.Thread):
+    await interaction.channel.add_user(osoba)
+  else:
+    await interaction.channel.set_permissions(
+        osoba,
+        view_channel=True,
+        send_messages=True,
+        read_message_history=True,
+        attach_files=True,
+    )
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
@@ -1692,9 +1851,12 @@ async def ticket_remove_cmd(
         "❌ Brak uprawnień!", ephemeral=True
     )
     return
-  if not isinstance(interaction.channel, discord.TextChannel):
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
     return
-  await interaction.channel.set_permissions(osoba, overwrite=None)
+  if isinstance(interaction.channel, discord.Thread):
+    await interaction.channel.remove_user(osoba)
+  else:
+    await interaction.channel.set_permissions(osoba, overwrite=None)
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
@@ -1707,18 +1869,18 @@ async def ticket_remove_cmd(
 
 
 @bot.tree.command(
-    name="rename", description="[Zarząd] Zmień nazwę obecnego kanału ticketu"
+    name="rename", description="[Zarząd] Zmień nazwę obecnego ticketu"
 )
-@app_commands.describe(nazwa="Nowa nazwa kanału")
+@app_commands.describe(nazwa="Nowa nazwa ticketu")
 async def ticket_rename_cmd(interaction: discord.Interaction, nazwa: str):
   if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
         "❌ Brak uprawnień!", ephemeral=True
     )
     return
-  if not isinstance(interaction.channel, discord.TextChannel):
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
     return
-  czysta = re.sub(r"[^a-z0-9\-_]+", "-", nazwa.lower()).strip("-")
+  czysta = normalizuj_nazwe_ticketu(nazwa)
   if not czysta:
     await interaction.response.send_message(
         "❌ Podaj poprawną nazwę.", ephemeral=True
@@ -1745,20 +1907,12 @@ async def ticket_close_cmd(interaction: discord.Interaction):
         "❌ Brak uprawnień!", ephemeral=True
     )
     return
-  if not isinstance(interaction.channel, discord.TextChannel):
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
     return
-  await wyslij_log_komendy(
-      interaction.guild,
-      interaction.user,
-      "close",
-      f"Zamknięto ticket `#{interaction.channel.name}`",
-  )
   await interaction.response.send_message(
-      "🔒 Ticket zostanie zamknięty za 3 sekundy...", ephemeral=True
-  )
-  await asyncio.sleep(3)
-  await interaction.channel.delete(
-      reason=f"Ticket zamknięty przez {interaction.user.display_name}"
+      "⚠️ **Pierwsze potwierdzenie (1/2):** Czy chcesz zamknąć ten ticket?",
+      view=PierwszePotwierdzenieZamknieciaView(),
+      ephemeral=True,
   )
 
 
