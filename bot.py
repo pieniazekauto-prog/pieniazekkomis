@@ -44,15 +44,18 @@ ROLE_ZARZADU = {
 }
 ROL_PING_ZARZAD_ID = 1143211475637387407
 
+# Kategoria na której otwierają się wszystkie tickety
+KATEGORIA_TICKETY_ID = 1104250599878430790
+
+# Kanały docelowe LSC
+KANAL_PLUSY_MINUSY_POCHWALY_ID = 1104249549075251270
+KANAL_LOGI_KOMEND_ID = 1574058576064815256
+
 # Role uprawnione do komend /plus, /plusy, /minus, /minusy, /pochwala, /pochwaly
 ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | {
     1300900654323339295,
     1386424398759723019,
 }
-
-# Kanały docelowe LSC
-KANAL_PLUSY_MINUSY_POCHWALY_ID = 1104249549075251270
-KANAL_LOGI_KOMEND_ID = 1574058576064815256
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
 BANNER_TICKETY_URL: str | None = None
@@ -206,10 +209,6 @@ async def nadaj_kolejny_plus_pracownikowi(
     pracownik: discord.Member,
     nadajacy: discord.Member,
 ) -> tuple[bool, int, str]:
-  """
-    Czyta aktualną rolę plusa (1..20), zdejmuje starą rolę plusa i nadaje o 1 wyżej.
-    Jeśli pracownik nie ma żadnej roli plusa, nadaje 1+.
-    """
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = 0
   for poziom, role_id in ROLE_PLUSOW:
@@ -258,7 +257,6 @@ async def nadaj_kolejny_minus_pracownikowi(
     pracownik: discord.Member,
     nadajacy: discord.Member,
 ) -> tuple[bool, int, str, str]:
-  """Czyta aktualną rolę minusa (-1/3 .. -3/3), zdejmuje starą i nadaje kolejną."""
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = 0
   obecna_etykieta = "0/3"
@@ -324,10 +322,6 @@ async def cofnij_minus_pracownikowi(
     pracownik: discord.Member,
     zarzadzajacy: discord.Member,
 ) -> tuple[bool, int, str, str]:
-  """
-    Cofa próg minusa o 1 w dół:
-    -3/3 -> -2/3, -2/3 -> -1/3, -1/3 -> brak roli minusa (0/3).
-    """
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = 0
   for poziom, _, role_id in ROLE_MINUSOW:
@@ -387,10 +381,6 @@ async def nadaj_kolejna_pochwale_pracownikowi(
     pracownik: discord.Member,
     nadajacy: discord.Member,
 ) -> tuple[bool, int, str, bool, int, str]:
-  """
-    Czyta aktualną rolę pochwały (1/2, 2/2), odbiera poprzednią i nadaje wyższą.
-    Przy 2/2 automatycznie próbuje przyznać +1 plusa.
-    """
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = 0
   obecna_etykieta = "0/2"
@@ -476,7 +466,6 @@ async def nadaj_kolejna_pochwale_pracownikowi(
 # 4. PRZYCISK "COFNIJ MINUS" POD MINUSAMI (TYLKO ZARZĄD LSC)
 # ==============================================================================
 class CofnijMinusView(discord.ui.View):
-  """Przycisk pod embedem minusa — cofa minus o 1 próg (tylko Zarząd LSC)."""
 
   def __init__(self, target_ids: list[int] | None = None):
     super().__init__(timeout=None)
@@ -532,7 +521,9 @@ class CofnijMinusView(discord.ui.View):
           interaction.guild, member, interaction.user
       )
       if ok:
-        wyniki.append(f"• {member.mention} — **{status}** (obecnie `{nowa_etykieta}`)")
+        wyniki.append(
+            f"• {member.mention} — **{status}** (obecnie `{nowa_etykieta}`)"
+        )
       else:
         wyniki.append(f"• {member.mention} — {status}")
 
@@ -557,7 +548,7 @@ class CofnijMinusView(discord.ui.View):
 
 
 # ==============================================================================
-# 5. SYSTEM TICKETÓW (TYLKO ZARZĄD LSC)
+# 5. SYSTEM TICKETÓW W KATEGORII 1104250599878430790
 # ==============================================================================
 class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
   nowa_nazwa = discord.ui.TextInput(
@@ -693,7 +684,7 @@ class RaportDaneIcModal(
           "❌ Wpisz poprawne **Imię i nazwisko IC**.", ephemeral=True
       )
       return
-    await utworz_kanal_ticketu_lsc(
+    await utworz_ticket_lsc(
         interaction, kategoria_key="raport", imie_nazwisko_ic=imie_ic
     )
 
@@ -741,7 +732,6 @@ class PotwierdzZamkniecieTicketuView(discord.ui.View):
 
 
 class PanelAkcjiTicketuView(discord.ui.View):
-  """Panel zarządzania ticketem: Przejmij (Claim), Dodaj, Usuń, Nazwa, Zamknij."""
 
   def __init__(self):
     super().__init__(timeout=None)
@@ -833,7 +823,7 @@ class PanelAkcjiTicketuView(discord.ui.View):
     )
 
 
-async def utworz_kanal_ticketu_lsc(
+async def utworz_ticket_lsc(
     interaction: discord.Interaction,
     kategoria_key: str,
     imie_nazwisko_ic: str | None = None,
@@ -845,9 +835,16 @@ async def utworz_kanal_ticketu_lsc(
     )
     return
 
+  category = guild.get_channel(KATEGORIA_TICKETY_ID)
+  if not isinstance(category, discord.CategoryChannel):
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kategorii ticketów o ID `{KATEGORIA_TICKETY_ID}`.",
+        ephemeral=True,
+    )
+    return
+
   if kategoria_key == "raport":
     prefiks = "raport"
-    nazwa_kategorii = "📋 Raporty LSC"
     tytul = "✦ LSC | OsloRP × TICKET RAPORT"
     opis = (
         f"Witaj {interaction.user.mention}!\n\n"
@@ -865,7 +862,6 @@ async def utworz_kanal_ticketu_lsc(
     kolor = KOLOR_LSC_ZIELONY
   elif kategoria_key == "skarga":
     prefiks = "skarga"
-    nazwa_kategorii = "⚖️ Skargi i Zgłoszenia LSC"
     tytul = "✦ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE"
     opis = (
         f"Witaj {interaction.user.mention}!\n\n"
@@ -879,7 +875,6 @@ async def utworz_kanal_ticketu_lsc(
     kolor = KOLOR_LSC_CZERWONY
   else:
     prefiks = "zarzad"
-    nazwa_kategorii = "👑 Kontakt Zarząd LSC"
     tytul = "✦ LSC | OsloRP × KONTAKT ZARZĄD"
     opis = (
         f"Witaj {interaction.user.mention}!\n\n"
@@ -888,6 +883,7 @@ async def utworz_kanal_ticketu_lsc(
     )
     kolor = KOLOR_LSC_ZLOTO
 
+  # Dostęp ma wyłącznie osoba otwierająca oraz Zarząd LSC (chyba że ktoś zostanie dodany przez add)
   overwrites: dict[
       discord.Role | discord.Member, discord.PermissionOverwrite
   ] = {
@@ -917,7 +913,6 @@ async def utworz_kanal_ticketu_lsc(
           attach_files=True,
       )
 
-  category = discord.utils.get(guild.categories, name=nazwa_kategorii)
   baza_nazwy = (
       imie_nazwisko_ic if imie_nazwisko_ic else interaction.user.display_name
   )
@@ -929,12 +924,19 @@ async def utworz_kanal_ticketu_lsc(
   if not czysta_nazwa:
     czysta_nazwa = f"{prefiks}-{interaction.user.id}"
 
-  kanal = await guild.create_text_channel(
-      name=czysta_nazwa,
-      overwrites=overwrites,
-      category=category,
-      reason=f"Ticket LSC ({prefiks}) otwarty przez {interaction.user}",
-  )
+  try:
+    kanal = await guild.create_text_channel(
+        name=czysta_nazwa,
+        overwrites=overwrites,
+        category=category,
+        reason=f"Ticket LSC ({prefiks}) otwarty przez {interaction.user}",
+    )
+  except discord.Forbidden:
+    await interaction.response.send_message(
+        "❌ Bot nie ma uprawnień do tworzenia kanałów w tej kategorii.",
+        ephemeral=True,
+    )
+    return
 
   embed = discord.Embed(
       title=tytul,
@@ -1001,11 +1003,10 @@ class WyborKategoriiTicketuSelect(discord.ui.Select):
     if wybrana == "raport":
       await interaction.response.send_modal(RaportDaneIcModal())
     else:
-      await utworz_kanal_ticketu_lsc(interaction, wybrana)
+      await utworz_ticket_lsc(interaction, wybrana)
 
 
 class PanelTworzeniaTicketowView(discord.ui.View):
-  """Panel otwierania ticketów LSC w stylu rozwijanego menu."""
 
   def __init__(self):
     super().__init__(timeout=None)
