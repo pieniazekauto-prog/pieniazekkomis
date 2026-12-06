@@ -70,19 +70,12 @@ KANAL_ODZNAKI_ID = 1579129256435523594
 # Plik zapisu listy odznak i oczekujących zmian
 PLIK_STANU_ODZNAK = Path("stan_odznak.json")
 
-# Ręczne mapowanie zakresów / rang:
-# 00-01 -> Szef
-# 02-03 -> Zastępca
-# 04-06 -> Asystent
-# 07-09 -> Kierownik
-# 10-13 -> Inż. (włącznie z 13)
-# Poniżej dalsze widełki odznak (14+)
+# Mapowanie zakresów odznak -> pingi ról (bez dopisywania zakresów w tekście rangi)
 RECZNIE_RANGI_ODZNAK: list[dict] = [
     {
         "key": "r_00_01",
         "role_id": 1100715969439084575,
         "nazwa": "Szef",
-        "zakres": "00-01",
         "min_nr": 0,
         "max_nr": 1,
     },
@@ -90,7 +83,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_02_03",
         "role_id": 1100716192701878333,
         "nazwa": "Zastępca",
-        "zakres": "02-03",
         "min_nr": 2,
         "max_nr": 3,
     },
@@ -98,7 +90,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_04_06",
         "role_id": 1100716295806275668,
         "nazwa": "Asystent",
-        "zakres": "04-06",
         "min_nr": 4,
         "max_nr": 6,
     },
@@ -106,7 +97,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_07_09",
         "role_id": 1100716566250791035,
         "nazwa": "Kierownik",
-        "zakres": "07-09",
         "min_nr": 7,
         "max_nr": 9,
     },
@@ -114,7 +104,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_10_13",
         "role_id": 1300900654323339295,
         "nazwa": "Inż.",
-        "zakres": "10-13",
         "min_nr": 10,
         "max_nr": 13,
     },
@@ -122,7 +111,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_1100855738324242523",
         "role_id": 1100855738324242523,
         "nazwa": "",
-        "zakres": "14 do 29",
         "min_nr": 14,
         "max_nr": 29,
     },
@@ -130,7 +118,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_1100855741126017226",
         "role_id": 1100855741126017226,
         "nazwa": "",
-        "zakres": "30 do 49",
         "min_nr": 30,
         "max_nr": 49,
     },
@@ -138,7 +125,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_1100855739586719904",
         "role_id": 1100855739586719904,
         "nazwa": "",
-        "zakres": "50 do 69",
         "min_nr": 50,
         "max_nr": 69,
     },
@@ -146,7 +132,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_1212508173269737512",
         "role_id": 1212508173269737512,
         "nazwa": "",
-        "zakres": "70 do 98",
         "min_nr": 70,
         "max_nr": 98,
     },
@@ -154,7 +139,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_1100855942725251112",
         "role_id": 1100855942725251112,
         "nazwa": "",
-        "zakres": "99 do 148",
         "min_nr": 99,
         "max_nr": 148,
     },
@@ -162,7 +146,6 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
         "key": "r_1100855989256863764",
         "role_id": 1100855989256863764,
         "nazwa": "",
-        "zakres": "149 do 200",
         "min_nr": 149,
         "max_nr": 200,
     },
@@ -171,7 +154,7 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
 # Czas po którym znika ghost ping (w sekundach)
 CZAS_GHOST_PING_SEKUND = 3
 
-# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala, /odznaka_*)
+# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala, komendy odznak)
 ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
@@ -395,9 +378,7 @@ async def wyslij_log_komendy(
     try:
       await ch.send(
           embed=embed,
-          allowed_mentions=discord.AllowedMentions(
-              users=False, roles=False, everyone=False
-          ),
+          allowed_mentions=discord.AllowedMentions.none(),
       )
     except Exception as e:
       print(f"Błąd wysyłania logu komendy: {e}")
@@ -1849,7 +1830,7 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
 
 
 # ==============================================================================
-# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK (RĘCZNY ODCZYT RANG, AWANSE GRUPOWE)
+# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK (EMBedy BEZ PINGOWANIA)
 # ==============================================================================
 def _normalizuj_nazwe(tekst: str) -> str:
   bez_znakow = unicodedata.normalize("NFKD", tekst.lower())
@@ -1909,16 +1890,31 @@ def format_wpis_odznaki(item: dict) -> str:
   return f"[{numer}] - {osoba}"
 
 
+def parsuj_numer_i_osobe(tekst: str) -> tuple[str | None, str | None]:
+  """Parsuje wpis w formacie np. '180 James Carter' lub '[180] James Carter'."""
+  match = re.match(r"^\s*\[?(\d+)\]?\s+(.+?)\s*$", tekst.strip())
+  if not match:
+    return None, None
+  return match.group(1).strip(), match.group(2).strip()
+
+
+def parsuj_usuniecie_odznaki(tekst: str) -> tuple[str | None, str | None]:
+  """Parsuje wpis typu '17 Martini Gusini', '-17 Martini Gusini' lub samo '17'."""
+  czysty = re.sub(r"^\s*[-–—+]\s*", "", tekst.strip())
+  match = re.match(r"^\[?(\d+)\]?(?:\s+(.+))?$", czysty)
+  if not match:
+    return None, None
+  numer = match.group(1).strip()
+  osoba = match.group(2).strip() if match.group(2) else None
+  return numer, osoba
+
+
 def odczytaj_range_manualnie(
     numer: str, guild: discord.Guild | None = None
-) -> tuple[str, str, int | None, int | None]:
+) -> tuple[str, int | None, int | None]:
   """
-  Ręczny odczyt rangi i zakresu po numerze odznaki:
-  00-01 -> Szef
-  02-03 -> Zastępca
-  04-06 -> Asystent
-  07-09 -> Kierownik
-  10-13 -> Inż. (włącznie z 13)
+  Odczytuje przypisaną rangę po numerze odznaki i zwraca:
+  (tekst_rangi_bez_zakresu, role_id, wartosc_liczbowej_odznaki)
   """
   match = re.search(r"(\d+)", str(numer))
   wartosc = int(match.group(1)) if match else None
@@ -1929,39 +1925,31 @@ def odczytaj_range_manualnie(
       max_nr = r.get("max_nr")
       if isinstance(min_nr, int) and isinstance(max_nr, int):
         if min_nr <= wartosc <= max_nr:
-          nazwa_reczna = str(r.get("nazwa", "")).strip()
-          zakres = str(r.get("zakres", "")).strip()
           role_id = int(r["role_id"]) if r.get("role_id") else None
+          if role_id:
+            return f"<@&{role_id}>", role_id, wartosc
+          nazwa_reczna = str(r.get("nazwa", "")).strip()
           if nazwa_reczna:
-            return nazwa_reczna, zakres, role_id, wartosc
+            return nazwa_reczna, None, wartosc
           rola = guild.get_role(role_id) if guild and role_id else None
-          nazwa_dc = rola.name.strip() if rola and rola.name else ""
-          return nazwa_dc or zakres, zakres, role_id, wartosc
+          return (
+              rola.name.strip() if rola and rola.name else "Ranga",
+              role_id,
+              wartosc,
+          )
 
-  return "Poza zakresem", "", None, wartosc
+  return "Poza zakresem", None, wartosc
 
 
-def _nazwa_sekcji_bez_pingu(
-    guild: discord.Guild | None, sek: dict
-) -> str:
-  nazwa_reczna = str(sek.get("nazwa", "")).strip()
-  zakres = str(sek.get("zakres", "")).strip()
+def _nazwa_sekcji_roli(guild: discord.Guild | None, sek: dict) -> str:
+  """Zwraca nagłówek sekcji jako ping roli (bez zakresów typu 00-01 czy 10-13)."""
   role_id = int(sek.get("role_id", 0) or 0)
-
-  if nazwa_reczna and zakres:
-    return f"> {nazwa_reczna} ({zakres})"
+  if role_id:
+    return f"> <@&{role_id}>"
+  nazwa_reczna = str(sek.get("nazwa", "")).strip()
   if nazwa_reczna:
     return f"> {nazwa_reczna}"
-
-  rola = guild.get_role(role_id) if guild and role_id else None
-  nazwa_roli = rola.name.strip() if rola and rola.name else ""
-  if nazwa_roli and zakres:
-    return f"> {nazwa_roli} ({zakres})"
-  if nazwa_roli:
-    return f"> {nazwa_roli}"
-  if zakres:
-    return f"> {zakres}"
-  return f"> Sekcja {sek.get('key', role_id)}"
+  return f"> Sekcja {sek.get('key', '')}"
 
 
 def _wyciagnij_liczbe_odznaki(numer: str) -> int | None:
@@ -1974,7 +1962,7 @@ def _wyciagnij_liczbe_odznaki(numer: str) -> int | None:
 def dopasuj_sekcje_po_widelkach(
     stan: dict, numer: str
 ) -> tuple[str | None, dict | None]:
-  """Znajduje sekcję, której ręczne widełki (w tym 10-13 Inż.) obejmują numer odznaki."""
+  """Znajduje sekcję, której zakres odznak obejmuje dany numer."""
   wartosc = _wyciagnij_liczbe_odznaki(numer)
   if wartosc is None:
     return None, None
@@ -2019,8 +2007,8 @@ def _migracja_starego_stanu(dane: dict) -> dict:
           sek.get("min_nr") == 10 and sek.get("max_nr") == 12
       ):
         sek["key"] = "r_10_13"
-        sek["zakres"] = "10-13"
         sek["max_nr"] = 13
+      sek.pop("zakres", None)
     return dane
 
   nowy = _domyslny_stan_odznak()
@@ -2070,7 +2058,6 @@ def _klucz_numeryczny(wpis: dict) -> tuple[int, str]:
 def _znajdz_lub_utworz_range(
     stan: dict,
     role_id: int,
-    zakres: str = "",
     nazwa: str = "",
     min_nr: int | None = None,
     max_nr: int | None = None,
@@ -2087,8 +2074,8 @@ def _znajdz_lub_utworz_range(
     ):
       if nazwa.strip() and not str(r.get("nazwa", "")).strip():
         r["nazwa"] = nazwa.strip()
-      if zakres.strip() and not str(r.get("zakres", "")).strip():
-        r["zakres"] = zakres.strip()
+      if role_id and not r.get("role_id"):
+        r["role_id"] = role_id
       key = str(r["key"])
       wpisy.setdefault(key, [])
       return key
@@ -2100,8 +2087,6 @@ def _znajdz_lub_utworz_range(
     ):
       if nazwa.strip() and not str(r.get("nazwa", "")).strip():
         r["nazwa"] = nazwa.strip()
-      if zakres.strip() and not str(r.get("zakres", "")).strip():
-        r["zakres"] = zakres.strip()
       key = str(r["key"])
       wpisy.setdefault(key, [])
       return key
@@ -2115,7 +2100,6 @@ def _znajdz_lub_utworz_range(
       "key": key,
       "role_id": role_id,
       "nazwa": nazwa.strip(),
-      "zakres": zakres.strip(),
       "min_nr": min_nr,
       "max_nr": max_nr,
   })
@@ -2143,7 +2127,7 @@ def zbuduj_embed_listy_odznak(
 
   for sek in kolejnosc:
     key = str(sek.get("key", ""))
-    naglowek = _nazwa_sekcji_bez_pingu(guild, sek)
+    naglowek = _nazwa_sekcji_roli(guild, sek)
     linie.append("")
     linie.append(naglowek)
 
@@ -2197,8 +2181,36 @@ async def synchronizuj_embed_odznak(
   return nowa_msg
 
 
+def zbuduj_embed_oczekujacej_zmiany_odznaki(
+    tytul_akcji: str,
+    blok_zmian: str,
+    wywolujacy: discord.Member,
+    kolor: discord.Color = KOLOR_LSC_ZLOTO,
+) -> discord.Embed:
+  """Buduje estetyczny embed oczekujący na potwierdzenie zmiany w grze."""
+  opis = (
+      "📋 **SZCZEGÓŁY ZMIANY ODZNAKI**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"```text\n{blok_zmian}\n```\n"
+      "⏳ · **Status:** **Oczekuje na wykonanie w grze**\n"
+      "👇 · Kliknij **Potwierdź zmianę w grze**, aby zaktualizować listę.\n\n"
+      "👑 **ZGŁOSZENIE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"🛡️ · **Wystawił:** **{czysta_wartosc_kodu(wywolujacy.display_name)}**"
+  )
+  embed = discord.Embed(
+      title=f"🔧 LSC 🔧 | OsloRP × {tytul_akcji}",
+      description=opis,
+      color=kolor,
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Panel Odznak")
+  wymus_max_szerokosc_embeda(embed)
+  return embed
+
+
 def parsuj_liste_odznak_z_rangami(tekst: str) -> tuple[list[dict], list[dict]]:
-  """Parsuje tekst z blokami `> <@&ROLE_ID> zakres` lub ręcznymi nazwami rang oraz wpisami `[nr] - Osoba`."""
+  """Parsuje tekst z blokami `> <@&ROLE_ID>` oraz wpisami `[nr] - Osoba`."""
   sekcje_w_kolejnosci: list[dict] = []
   wpisy_w_kolejnosci: list[dict] = []
 
@@ -2210,10 +2222,9 @@ def parsuj_liste_odznak_z_rangami(tekst: str) -> tuple[list[dict], list[dict]]:
     if not linia or linia.upper() == "ODZNAKI":
       continue
 
-    match_ranga = re.match(r"^>?\s*<@&(\d{15,22})>\s*(.*)$", linia)
+    match_ranga = re.match(r"^>?\s*<@&(\d{15,22})>", linia)
     if match_ranga:
       role_id = int(match_ranga.group(1))
-      zakres = match_ranga.group(2).strip()
       key = f"r_{role_id}"
 
       if key not in widziane_klucze:
@@ -2222,12 +2233,7 @@ def parsuj_liste_odznak_z_rangami(tekst: str) -> tuple[list[dict], list[dict]]:
             "key": key,
             "role_id": role_id,
             "nazwa": "",
-            "zakres": zakres,
         })
-      elif zakres:
-        for sek in sekcje_w_kolejnosci:
-          if sek["key"] == key and not sek.get("zakres"):
-            sek["zakres"] = zakres
       biezacy_key = key
       continue
 
@@ -2321,7 +2327,7 @@ def _format_podgladu_grupowych_zmian(
 
 
 class PotwierdzZmianeOdznakiView(discord.ui.View):
-  """Przyciski pod tymczasowym komunikatem na kanale #odznaki."""
+  """Przyciski pod embedem oczekującej zmiany na kanale #odznaki."""
 
   def __init__(self):
     super().__init__(timeout=None)
@@ -2365,41 +2371,7 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
     typ = akcja.get("typ")
     komunikat_wynik = ""
 
-    if typ == "dodaj":
-      numer = str(akcja["numer"])
-      osoba = str(akcja["osoba"])
-
-      istnieje, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], numer)
-      if istnieje:
-        await interaction.response.send_message(
-            f"⚠️ Numer `{numer}` został w międzyczasie zajęty.",
-            ephemeral=True,
-        )
-        return
-
-      nazwa_rangi, zakres_rangi, role_id_rangi, _ = odczytaj_range_manualnie(
-          numer, interaction.guild
-      )
-      sek_key, _ = dopasuj_sekcje_po_widelkach(stan, numer)
-      if sek_key:
-        target_key = sek_key
-      else:
-        target_key = _znajdz_lub_utworz_range(
-            stan,
-            role_id=role_id_rangi or 0,
-            zakres=zakres_rangi,
-            nazwa=nazwa_rangi,
-        )
-
-      dopasowany = znajdz_osobe_na_dc(interaction.guild, osoba)
-      stan["wpisy"].setdefault(target_key, []).append({
-          "numer": numer,
-          "osoba": osoba,
-          "user_id": dopasowany.id if dopasowany else None,
-      })
-      komunikat_wynik = f"+ {numer} {osoba} [{nazwa_rangi}]"
-
-    elif typ == "usun":
+    if typ == "usun":
       numer = str(akcja["numer"])
       sec_key, idx, item = _znajdz_wpis_po_numerze(stan["wpisy"], numer)
       if sec_key is None or idx is None or item is None:
@@ -2417,10 +2389,9 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
       usuniety = stan["wpisy"][sec_key].pop(idx)
       komunikat_wynik = f"- {usuniety['numer']} {usuniety['osoba']}"
 
-    elif typ == "zmien":
+    elif typ == "zmien_numer":
       obecny_numer = str(akcja["obecny_numer"])
       nowy_numer = str(akcja["nowy_numer"])
-      nowa_osoba = str(akcja["nowa_osoba"])
 
       sec_key, idx, stary_item = _znajdz_wpis_po_numerze(
           stan["wpisy"], obecny_numer
@@ -2441,40 +2412,43 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
           )
           return
 
-      if nowy_numer != obecny_numer:
-        nazwa_rangi, zakres_rangi, role_id_rangi, _ = odczytaj_range_manualnie(
-            nowy_numer, interaction.guild
-        )
-        dopasowany_key, _ = dopasuj_sekcje_po_widelkach(stan, nowy_numer)
-        docelowy_key = dopasowany_key or _znajdz_lub_utworz_range(
-            stan,
-            role_id=role_id_rangi or 0,
-            zakres=zakres_rangi,
-            nazwa=nazwa_rangi,
-        )
-      else:
-        docelowy_key = sec_key
+      osoba_wpisu = str(stary_item.get("osoba", "")).strip()
+      uid_wpisu = stary_item.get("user_id")
 
-      dopasowany = znajdz_osobe_na_dc(interaction.guild, nowa_osoba)
-      user_id_do_zapisu = (
-          dopasowany.id
-          if dopasowany
-          else (
-              stary_item.get("user_id")
-              if nowa_osoba == stary_item.get("osoba")
-              else None
-          )
+      tekst_rangi, role_id_rangi, _ = odczytaj_range_manualnie(
+          nowy_numer, interaction.guild
+      )
+      dopasowany_key, _ = dopasuj_sekcje_po_widelkach(stan, nowy_numer)
+      docelowy_key = dopasowany_key or _znajdz_lub_utworz_range(
+          stan,
+          role_id=role_id_rangi or 0,
+          nazwa="" if role_id_rangi else tekst_rangi,
       )
 
       stan["wpisy"][sec_key].pop(idx)
       stan["wpisy"].setdefault(docelowy_key, []).append({
           "numer": nowy_numer,
-          "osoba": nowa_osoba,
-          "user_id": user_id_do_zapisu,
+          "osoba": osoba_wpisu,
+          "user_id": uid_wpisu,
       })
-      komunikat_wynik = str(
-          akcja.get("log_linia", f"{obecny_numer} {nowa_osoba} na {nowy_numer}")
-      )
+      komunikat_wynik = f"[{obecny_numer}] → [{nowy_numer}] {osoba_wpisu}"
+
+    elif typ == "zmien_dane":
+      numer = str(akcja["numer"])
+      nowa_osoba = str(akcja["nowa_osoba"])
+
+      sec_key, idx, stary_item = _znajdz_wpis_po_numerze(stan["wpisy"], numer)
+      if sec_key is None or idx is None or stary_item is None:
+        await interaction.response.send_message(
+            f"⚠️ Nie znaleziono już odznaki `{numer}` na liście.",
+            ephemeral=True,
+        )
+        return
+
+      dopasowany = znajdz_osobe_na_dc(interaction.guild, nowa_osoba)
+      stary_item["osoba"] = nowa_osoba
+      stary_item["user_id"] = dopasowany.id if dopasowany else None
+      komunikat_wynik = f"[{numer}] - {nowa_osoba}"
 
     elif typ == "awanse_grupowe":
       usuniecia_lista: list[str] = [str(x) for x in akcja.get("usuniecia", [])]
@@ -2516,15 +2490,14 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
         uid_wpisu = item.get("user_id")
 
         if nowy_nr != stary_nr:
-          nazwa_rangi, zakres_rangi, role_id_rangi, _ = (
-              odczytaj_range_manualnie(nowy_nr, interaction.guild)
+          tekst_rangi, role_id_rangi, _ = odczytaj_range_manualnie(
+              nowy_nr, interaction.guild
           )
           dopasowany_key, _ = dopasuj_sekcje_po_widelkach(stan, nowy_nr)
           docelowy_key = dopasowany_key or _znajdz_lub_utworz_range(
               stan,
               role_id=role_id_rangi or 0,
-              zakres=zakres_rangi,
-              nazwa=nazwa_rangi,
+              nazwa="" if role_id_rangi else tekst_rangi,
           )
         else:
           docelowy_key = sec_key
@@ -2585,6 +2558,7 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
         f"✅ Zaktualizowano embed odznak (`{komunikat_wynik}`) i usunięto"
         " powiadomienie z kanału.",
         ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
     )
     try:
       await interaction.message.delete()
@@ -2618,6 +2592,7 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
     await interaction.response.send_message(
         "🗑️ Anulowano oczekującą zmianę i usunięto wiadomość.",
         ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
     )
     try:
       await interaction.message.delete()
@@ -2628,20 +2603,25 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
 async def wyslij_oczekujaca_zmiane_odznaki(
     guild: discord.Guild,
     stan: dict,
-    tekst_zmiany: str,
+    tytul_akcji: str,
+    blok_zmian: str,
+    wywolujacy: discord.Member,
     akcja_payload: dict,
+    kolor: discord.Color = KOLOR_LSC_ZLOTO,
 ) -> bool:
   channel_id = stan.get("channel_id") or KANAL_ODZNAKI_ID
   ch = guild.get_channel(channel_id)
   if not isinstance(ch, discord.TextChannel):
     return False
 
+  embed = zbuduj_embed_oczekujacej_zmiany_odznaki(
+      tytul_akcji=tytul_akcji,
+      blok_zmian=blok_zmian,
+      wywolujacy=wywolujacy,
+      kolor=kolor,
+  )
   msg = await ch.send(
-      content=(
-          f"{tekst_zmiany}\n"
-          "⏳ Oczekuje na zmianę w grze — kliknij przycisk poniżej po"
-          " wykonaniu, aby zaktualizować embed i usunąć tę wiadomość."
-      ),
+      embed=embed,
       view=PotwierdzZmianeOdznakiView(),
       allowed_mentions=discord.AllowedMentions.none(),
   )
@@ -3337,20 +3317,15 @@ async def pochwaly_cmd(
   )
 
 
-# --- KOMENDY ODZNAK (RĘCZNY ODCZYT RANG, INŻ. DO 13, AWANSE GRUPOWE) ---
+# --- KOMENDY ODZNAK ---
 @bot.tree.command(
-    name="odznaka_dodaj",
-    description="[Kadra LSC] Zgłoś dodanie odznaki — czyta rangę ręcznie po numerze",
+    name="+odznaka",
+    description="[Kadra LSC] Dodaj osobę od razu do odznaki, np. '180 James Carter'",
 )
 @app_commands.describe(
-    numer="Numer odznaki, np. 01, 02, 05, 08, 13 lub 17",
-    osoba="Imię i nazwisko, np. Fade Rudson",
+    wpis="Numer oraz imię i nazwisko, np. 180 James Carter",
 )
-async def odznaka_dodaj_cmd(
-    interaction: discord.Interaction,
-    numer: str,
-    osoba: str,
-):
+async def plus_odznaka_cmd(interaction: discord.Interaction, wpis: str):
   if not czy_kadra_pmp(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
@@ -3361,8 +3336,13 @@ async def odznaka_dodaj_cmd(
   if not interaction.guild:
     return
 
-  numer_czysty = numer.strip()
-  osoba_czysty = osoba.strip()
+  numer_czysty, osoba_czysty = parsuj_numer_i_osobe(wpis)
+  if not numer_czysty or not osoba_czysty:
+    await interaction.response.send_message(
+        "❌ Zły format. Wpisz numer i osobę, np. `180 James Carter`.",
+        ephemeral=True,
+    )
+    return
 
   stan = wczytaj_stan_odznak()
   sec_istniejace, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], numer_czysty)
@@ -3376,57 +3356,51 @@ async def odznaka_dodaj_cmd(
   sek_widelki, _ = dopasuj_sekcje_po_widelkach(stan, numer_czysty)
   if sek_widelki is None:
     await interaction.response.send_message(
-        f"⚠️ Nie znaleziono rangi/widełek pasujących do numeru `{numer_czysty}`.",
+        f"⚠️ Nie znaleziono przypisania dla numeru odznaki `{numer_czysty}`.",
         ephemeral=True,
     )
     return
 
-  nazwa_rangi, zakres_rangi, _, _ = odczytaj_range_manualnie(
+  tekst_rangi, role_id_rangi, _ = odczytaj_range_manualnie(
       numer_czysty, interaction.guild
   )
-  log_linia = f"+ {numer_czysty} {osoba_czysty}"
-  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
-      interaction.guild,
+  target_key = sek_widelki or _znajdz_lub_utworz_range(
       stan,
-      log_linia,
-      {
-          "typ": "dodaj",
-          "numer": numer_czysty,
-          "osoba": osoba_czysty,
-          "log_linia": log_linia,
-      },
+      role_id=role_id_rangi or 0,
+      nazwa="" if role_id_rangi else tekst_rangi,
   )
-  if not wyslano:
-    await interaction.response.send_message(
-        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
-        ephemeral=True,
-    )
-    return
 
-  opis_rangi = (
-      f"{nazwa_rangi} ({zakres_rangi})" if zakres_rangi else nazwa_rangi
-  )
+  dopasowany = znajdz_osobe_na_dc(interaction.guild, osoba_czysty)
+  stan["wpisy"].setdefault(target_key, []).append({
+      "numer": numer_czysty,
+      "osoba": osoba_czysty,
+      "user_id": dopasowany.id if dopasowany else None,
+  })
+  zapisz_stan_odznak(stan)
+  await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  log_linia = f"+ {numer_czysty} {osoba_czysty}"
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "odznaka_dodaj (oczekuje)",
-      f"{log_linia} | Ranga: `{opis_rangi}`",
+      "+odznaka",
+      f"`{log_linia}` | Ranga: `{tekst_rangi}`",
   )
   await interaction.response.send_message(
-      f"⏳ Wysłano `{log_linia}` (**{opis_rangi}**) na kanał odznak — kliknij"
-      " **Potwierdź zmianę w grze**, aby wrzucić wpis na listę.",
+      f"✅ Dodano `{log_linia}` ({tekst_rangi}) do listy odznak.",
       ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
   )
 
 
 @bot.tree.command(
-    name="odznaka_usun",
-    description="[Kadra LSC] Zgłoś usunięcie odznaki z listy",
+    name="-odznaka",
+    description="[Kadra LSC] Usuń osobę z odznaki, np. wpisz '17 Martini Gusini'",
 )
 @app_commands.describe(
-    numer="Numer odznaki do usunięcia, np. 17",
+    wpis="Numer oraz opcjonalnie imię i nazwisko, np. 17 Martini Gusini",
 )
-async def odznaka_usun_cmd(interaction: discord.Interaction, numer: str):
+async def minus_odznaka_cmd(interaction: discord.Interaction, wpis: str):
   if not czy_kadra_pmp(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
@@ -3437,7 +3411,14 @@ async def odznaka_usun_cmd(interaction: discord.Interaction, numer: str):
   if not interaction.guild:
     return
 
-  numer_czysty = numer.strip()
+  numer_czysty, _ = parsuj_usuniecie_odznaki(wpis)
+  if not numer_czysty:
+    await interaction.response.send_message(
+        "❌ Zły format. Wpisz np. `17 Martini Gusini`.",
+        ephemeral=True,
+    )
+    return
+
   stan = wczytaj_stan_odznak()
   sec_key, _, item = _znajdz_wpis_po_numerze(stan["wpisy"], numer_czysty)
   if sec_key is None or item is None:
@@ -3451,13 +3432,16 @@ async def odznaka_usun_cmd(interaction: discord.Interaction, numer: str):
   wyslano = await wyslij_oczekujaca_zmiane_odznaki(
       interaction.guild,
       stan,
-      log_linia,
-      {
+      tytul_akcji="USUNIĘCIE ODZNAKI",
+      blok_zmian=log_linia,
+      wywolujacy=interaction.user,
+      akcja_payload={
           "typ": "usun",
           "numer": str(item["numer"]),
           "osoba": str(item["osoba"]),
           "log_linia": log_linia,
       },
+      kolor=KOLOR_LSC_CZERWONY,
   )
   if not wyslano:
     await interaction.response.send_message(
@@ -3469,30 +3453,29 @@ async def odznaka_usun_cmd(interaction: discord.Interaction, numer: str):
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "odznaka_usun (oczekuje)",
-      log_linia,
+      "-odznaka (oczekuje)",
+      f"`{log_linia}`",
   )
   await interaction.response.send_message(
       f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
-      " w grze**, gdy zdejmiesz odznakę na serwerze.",
+      " w grze**, aby usunąć wpis z listy.",
       ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
   )
 
 
 @bot.tree.command(
-    name="odznaka_zmien",
-    description="[Kadra LSC] Zmień numer odznaki lub osobę (ręcznie dobiera rangę po numerze)",
+    name="zmienodznake",
+    description="[Kadra LSC] Przenieś przypisaną osobę na inny numer odznaki (w górę lub w dół)",
 )
 @app_commands.describe(
-    obecny_numer="Obecny numer odznaki, np. 17",
-    nowy_numer="Nowy numer (opcjonalnie), np. 13",
-    nowa_osoba="Nowe imię i nazwisko (opcjonalnie)",
+    obecny_numer="Obecny numer odznaki, np. 180",
+    nowy_numer="Docelowy numer odznaki, np. 184",
 )
-async def odznaka_zmien_cmd(
+async def zmien_odznake_cmd(
     interaction: discord.Interaction,
     obecny_numer: str,
-    nowy_numer: str | None = None,
-    nowa_osoba: str | None = None,
+    nowy_numer: str,
 ):
   if not czy_kadra_pmp(interaction.user) or not isinstance(
       interaction.user, discord.Member
@@ -3504,56 +3487,46 @@ async def odznaka_zmien_cmd(
   if not interaction.guild:
     return
 
-  obecny_czysty = obecny_numer.strip()
+  stary_czysty = obecny_numer.strip()
+  nowy_czysty = nowy_numer.strip()
+  if not stary_czysty or not nowy_czysty:
+    await interaction.response.send_message(
+        "❌ Podaj poprawny `obecny_numer` oraz `nowy_numer`.", ephemeral=True
+    )
+    return
+
   stan = wczytaj_stan_odznak()
-  sec_key, _, item = _znajdz_wpis_po_numerze(stan["wpisy"], obecny_czysty)
+  sec_key, _, item = _znajdz_wpis_po_numerze(stan["wpisy"], stary_czysty)
   if sec_key is None or item is None:
     await interaction.response.send_message(
-        f"❌ Nie znaleziono odznaki `{obecny_czysty}` na liście.",
+        f"❌ Nie znaleziono odznaki `{stary_czysty}` na liście.",
         ephemeral=True,
     )
     return
 
-  if not nowy_numer and not nowa_osoba:
-    await interaction.response.send_message(
-        "❌ Podaj przynajmniej jedną zmianę: `nowy_numer` lub `nowa_osoba`.",
-        ephemeral=True,
-    )
-    return
-
-  stary_numer = str(item["numer"])
-  stara_osoba = str(item["osoba"])
-  wynik_numer = (
-      nowy_numer.strip() if nowy_numer and nowy_numer.strip() else stary_numer
-  )
-  wynik_osoba = (
-      nowa_osoba.strip() if nowa_osoba and nowa_osoba.strip() else stara_osoba
-  )
-
-  if wynik_numer != stary_numer:
-    zajete_sec, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], wynik_numer)
+  if nowy_czysty != stary_czysty:
+    zajete_sec, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], nowy_czysty)
     if zajete_sec:
       await interaction.response.send_message(
-          f"⚠️ Numer `{wynik_numer}` jest już zajęty na liście.", ephemeral=True
+          f"⚠️ Numer `{nowy_czysty}` jest już zajęty na liście.", ephemeral=True
       )
       return
 
-  if wynik_numer != stary_numer:
-    log_linia = f"{stary_numer} {wynik_osoba} na {wynik_numer}"
-  else:
-    log_linia = f"{wynik_numer} {stara_osoba} na {wynik_osoba}"
-
+  osoba_wpisu = str(item["osoba"])
+  log_linia = f"[{stary_czysty}] → [{nowy_czysty}] {osoba_wpisu}"
   wyslano = await wyslij_oczekujaca_zmiane_odznaki(
       interaction.guild,
       stan,
-      log_linia,
-      {
-          "typ": "zmien",
-          "obecny_numer": stary_numer,
-          "nowy_numer": wynik_numer,
-          "nowa_osoba": wynik_osoba,
+      tytul_akcji="ZMIANA NUMERU ODZNAKI",
+      blok_zmian=log_linia,
+      wywolujacy=interaction.user,
+      akcja_payload={
+          "typ": "zmien_numer",
+          "obecny_numer": stary_czysty,
+          "nowy_numer": nowy_czysty,
           "log_linia": log_linia,
       },
+      kolor=KOLOR_LSC_NIEBIESKI,
   )
   if not wyslano:
     await interaction.response.send_message(
@@ -3565,13 +3538,91 @@ async def odznaka_zmien_cmd(
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "odznaka_zmien (oczekuje)",
-      log_linia,
+      "zmienodznake (oczekuje)",
+      f"`{log_linia}`",
   )
   await interaction.response.send_message(
       f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
-      " w grze**, aby zaktualizować wpis i rangę.",
+      " w grze**, aby przenieść osobę.",
       ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
+  )
+
+
+@bot.tree.command(
+    name="zmiendane",
+    description="[Kadra LSC] Ustaw nowe dane / osobę przy wybranej odznace, np. 184 James Carter",
+)
+@app_commands.describe(
+    odznaka="Numer odznaki, np. 184",
+    nowa_osoba="Nowe imię i nazwisko przypisane do odznaki, np. James Carter",
+)
+async def zmien_dane_cmd(
+    interaction: discord.Interaction,
+    odznaka: str,
+    nowa_osoba: str,
+):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  numer_czysty = odznaka.strip()
+  osoba_czysty = nowa_osoba.strip()
+  if not numer_czysty or not osoba_czysty:
+    await interaction.response.send_message(
+        "❌ Podaj poprawny numer odznaki oraz nowe imię i nazwisko.",
+        ephemeral=True,
+    )
+    return
+
+  stan = wczytaj_stan_odznak()
+  sec_key, _, item = _znajdz_wpis_po_numerze(stan["wpisy"], numer_czysty)
+  if sec_key is None or item is None:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono odznaki `{numer_czysty}` na liście.",
+        ephemeral=True,
+    )
+    return
+
+  log_linia = f"[{numer_czysty}] {item['osoba']} → {osoba_czysty}"
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      tytul_akcji="ZMIANA DANYCH PRZY ODZNACE",
+      blok_zmian=log_linia,
+      wywolujacy=interaction.user,
+      akcja_payload={
+          "typ": "zmien_dane",
+          "numer": numer_czysty,
+          "nowa_osoba": osoba_czysty,
+          "log_linia": log_linia,
+      },
+      kolor=KOLOR_LSC_NIEBIESKI,
+  )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "zmiendane (oczekuje)",
+      f"`{log_linia}`",
+  )
+  await interaction.response.send_message(
+      f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
+      " w grze**, aby zaktualizować dane osoby.",
+      ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
   )
 
 
@@ -3612,13 +3663,16 @@ async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
   wyslano = await wyslij_oczekujaca_zmiane_odznaki(
       interaction.guild,
       stan,
-      podglad_tekstu,
-      {
+      tytul_akcji="AWANSE I ZMIANY GRUPOWE ODZNAK",
+      blok_zmian=podglad_tekstu,
+      wywolujacy=interaction.user,
+      akcja_payload={
           "typ": "awanse_grupowe",
           "usuniecia": usuniecia,
           "zmiany": [[a, b] for a, b in lista_zmian],
           "dodania": [[nr, os_] for nr, os_ in lista_dodan],
       },
+      kolor=KOLOR_LSC_ZLOTO,
   )
   if not wyslano:
     await interaction.response.send_message(
@@ -3642,12 +3696,13 @@ async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
       " kanał odznak — kliknij **Potwierdź zmianę w grze**, aby"
       " zaktualizować listę.",
       ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
   )
 
 
 @bot.tree.command(
     name="odznaka_import_pelny",
-    description="[Kadra LSC] Importuj całą listę z ręcznym odczytem rang bez pingów",
+    description="[Kadra LSC] Importuj całą listę z automatycznym przypisaniem ról bez zakresów",
 )
 @app_commands.describe(
     lista="Wklej całą listę z wpisami [numer] - Osoba",
@@ -3683,7 +3738,6 @@ async def odznaka_import_pelny_cmd(
     _znajdz_lub_utworz_range(
         stan,
         role_id=int(sek["role_id"]),
-        zakres=str(sek.get("zakres", "")),
         nazwa=str(sek.get("nazwa", "")),
     )
 
@@ -3723,7 +3777,7 @@ async def odznaka_import_pelny_cmd(
       interaction.user,
       "odznaka_import_pelny",
       (
-          f"Zaimportowano `{dodane}` odznak z ręcznym odczytem rang"
+          f"Zaimportowano `{dodane}` odznak z przypisaniem ról"
           f" (dopasowano na DC: `{dopasowani_dc}`)."
       ),
   )
@@ -3737,6 +3791,7 @@ async def odznaka_import_pelny_cmd(
       f"✅ Zaimportowano **{dodane}** odznak (dopasowano na DC:"
       f" **{dopasowani_dc}**).{info_dup}",
       ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
   )
 
 
