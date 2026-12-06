@@ -1681,6 +1681,8 @@ async def utworz_ticket_lsc(
     )
     return
 
+  await interaction.response.defer(ephemeral=True)
+
   if kategoria_key == "raport":
     prefiks = "raport"
     tytul = "✦ LSC | OsloRP × TICKET RAPORT"
@@ -1773,7 +1775,7 @@ async def utworz_ticket_lsc(
         reason=f"Ticket LSC ({prefiks}) otwarty przez {interaction.user}",
     )
   except discord.Forbidden:
-    await interaction.response.send_message(
+    await interaction.followup.send(
         "❌ Bot nie ma uprawnień do tworzenia kanałów w tej kategorii.",
         ephemeral=True,
     )
@@ -1807,7 +1809,7 @@ async def utworz_ticket_lsc(
           roles=True, users=True, everyone=False
       ),
   )
-  await interaction.response.send_message(
+  await interaction.followup.send(
       f"✅ Utworzono ticket: {kanal.mention}", ephemeral=True
   )
 
@@ -2590,6 +2592,8 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
         stary_nr, nowy_nr = str(para[0]).strip(), str(para[1]).strip()
 
         sec_key, idx, item = _znajdz_wpis_po_numerze(stan["wpisy"], stary_nr)
+        if sec_key is None or idx is None or item is not None:
+          pass
         if sec_key is None or idx is None or item is None:
           uwagi.append(f"brak #{stary_nr} (→ #{nowy_nr})")
           continue
