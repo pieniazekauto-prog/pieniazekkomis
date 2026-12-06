@@ -2246,24 +2246,36 @@ def parsuj_liste_odznak_z_rangami(tekst: str) -> tuple[list[dict], list[dict]]:
 
 def parsuj_grupowe_awanse_i_usuniecia(
     tekst: str,
-) -> tuple[list[str], list[tuple[str, str]]]:
+) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
   """
   Parsuje blok cotygodniowych zmian / awansów, np.:
-  - 179 178 175 ...
-  [32] → [52]
-  [52] -> [34]
-  Zwraca: (lista_do_usuniecia, lista_zmian_numerow [(stary, nowy), ...])
+  - 179 178 175 ... lub -153
+  [32] → [52] lub 161 na 100
+  +161 Nate Nevada lub + 172 Mao Wang
+  Zwraca: (usuniecia, zmiany [(stary, nowy)], dodania [(numer, osoba)])
   """
   usuniecia: list[str] = []
   zmiany: list[tuple[str, str]] = []
+  dodania: list[tuple[str, str]] = []
   widziane_usuniecia: set[str] = set()
+  widziane_dodania: set[str] = set()
 
   for linia_raw in tekst.splitlines():
     linia = linia_raw.strip()
     if not linia:
       continue
 
-    # Przejścia typu [32] → [52], 32 -> 52, [52] => [34]
+    # 1. Dodawanie nowych osób: +161 Nate Nevada / + 172 Mao Wang
+    match_dodaj = re.match(r"^\+\s*\[?(\d+)\]?\s+(.+)$", linia)
+    if match_dodaj:
+      nr_dodaj = match_dodaj.group(1).strip()
+      osoba_dodaj = match_dodaj.group(2).strip()
+      if nr_dodaj and osoba_dodaj and nr_dodaj not in widziane_dodania:
+        widziane_dodania.add(nr_dodaj)
+        dodania.append((nr_dodaj, osoba_dodaj))
+      continue
+
+    # 2. Przejścia typu [32] → [52], 32 -> 52, [52] => [34]
     matches_strzalki = re.findall(
         r"\[?(\d+)\]?\s*(?:→|->|=>|➔|➡|—>|–>)\s*\[?(\d+)\]?", linia
     )
@@ -2272,7 +2284,15 @@ def parsuj_grupowe_awanse_i_usuniecia(
         zmiany.append((stary_nr.strip(), nowy_nr.strip()))
       continue
 
-    # Linie usuwania zaczynające się od '-'
+    # 3. Przejścia typu "161 na 100" lub "[161] na [100]"
+    match_na = re.match(
+        r"^\[?(\d+)\]?\s+na\s+\[?(\d+)\]?$", linia, flags=re.IGNORECASE
+    )
+    if match_na:
+      zmiany.append((match_na.group(1).strip(), match_na.group(2).strip()))
+      continue
+
+    # 4. Linie usuwania zaczynające się od '-' (zarówno "- 179 178" jak i "-153")
     if re.match(r"^[-–—]\s*\d+", linia):
       bez_prefiksu = re.sub(r"^[-–—]\s*", "", linia)
       for num in re.findall(r"\[?(\d+)\]?", bez_prefiksu):
@@ -2282,17 +2302,21 @@ def parsuj_grupowe_awanse_i_usuniecia(
           usuniecia.append(czysty_num)
       continue
 
-  return usuniecia, zmiany
+  return usuniecia, zmiany, dodania
 
 
 def _format_podgladu_grupowych_zmian(
-    usuniecia: list[str], zmiany: list[tuple[str, str]]
+    usuniecia: list[str],
+    zmiany: list[tuple[str, str]],
+    dodania: list[tuple[str, str]],
 ) -> str:
   linie: list[str] = []
   if usuniecia:
     linie.append("- " + " ".join(usuniecia))
   for stary_nr, nowy_nr in zmiany:
     linie.append(f"[{stary_nr}] → [{nowy_nr}]")
+  for nr_dodaj, osoba_dodaj in dodania:
+    linie.append(f"+ {nr_dodaj} {osoba_dodaj}")
   return "\n".join(linie) if linie else "Brak zmian"
 
 
@@ -2455,12 +2479,14 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
     elif typ == "awanse_grupowe":
       usuniecia_lista: list[str] = [str(x) for x in akcja.get("usuniecia", [])]
       zmiany_lista: list[list[str]] = akcja.get("zmiany", [])
+      dodania_lista: list[list[str]] = akcja.get("dodania", [])
 
       usunieto_ok = 0
       zmieniono_ok = 0
+      dodano_ok = 0
       uwagi: list[str] = []
 
-      # 1. Usuwanie wskazanych numerów odznak
+      # KROK 1: Usuwanie wskazanych numerów odznak
       for nr_usun in usuniecia_lista:
         sec_key, idx, item = _znajdz_wpis_po_numerze(stan["wpisy"], nr_usun)
         if sec_key is not None and idx is not None and item is not None:
@@ -2469,7 +2495,7 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
         else:
           uwagi.append(f"brak #{nr_usun} do usunięcia")
 
-      # 2. Zmiany / awanse numerów [stary] -> [nowy]
+      # KROK 2: Zmiany / awanse numerów [stary] -> [nowy]
       for para in zmiany_lista:
         if len(para) < 2:
           continue
@@ -2511,8 +2537,36 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
         })
         zmieniono_ok += 1
 
+      # KROK 3: Dodawanie nowych osób na zwolnione/nowe numery
+      for para_dodaj in dodania_lista:
+        if len(para_dodaj) < 2:
+          continue
+        nr_dodaj, osoba_dodaj = (
+            str(para_dodaj[0]).strip(),
+            str(para_dodaj[1]).strip(),
+        )
+
+        zajete_sec, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], nr_dodaj)
+        if zajete_sec:
+          uwagi.append(f"numer #{nr_dodaj} zajęty (pominięto +{nr_dodaj})")
+          continue
+
+        sek_widelki, _ = dopasuj_sekcje_po_widelkach(stan, nr_dodaj)
+        if sek_widelki is None:
+          uwagi.append(f"#{nr_dodaj} poza zakresem")
+          continue
+
+        dopasowany_dc = znajdz_osobe_na_dc(interaction.guild, osoba_dodaj)
+        stan["wpisy"].setdefault(sek_widelki, []).append({
+            "numer": nr_dodaj,
+            "osoba": osoba_dodaj,
+            "user_id": dopasowany_dc.id if dopasowany_dc else None,
+        })
+        dodano_ok += 1
+
       komunikat_wynik = (
-          f"usunięto: {usunieto_ok}, zmieniono: {zmieniono_ok}"
+          f"usunięto: {usunieto_ok}, zmieniono: {zmieniono_ok},"
+          f" dodano: {dodano_ok}"
           + (f" ({', '.join(uwagi[:5])})" if uwagi else "")
       )
 
@@ -3523,10 +3577,10 @@ async def odznaka_zmien_cmd(
 
 @bot.tree.command(
     name="odznaka_awanse",
-    description="[Kadra LSC] Grupowy import cotygodniowych awansów i usunięć odznak",
+    description="[Kadra LSC] Grupowy import cotygodniowych awansów, usunięć i dodań odznak",
 )
 @app_commands.describe(
-    zmiany="Wklej blok zmian, np. '- 179 178 ...' oraz '[32] → [52]'",
+    zmiany="Wklej blok zmian, np. '-153', '161 na 100', '[32] → [52]', '+161 Nate Nevada'",
 )
 async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
   if not czy_kadra_pmp(interaction.user) or not isinstance(
@@ -3539,17 +3593,21 @@ async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
   if not interaction.guild:
     return
 
-  usuniecia, lista_zmian = parsuj_grupowe_awanse_i_usuniecia(zmiany)
-  if not usuniecia and not lista_zmian:
+  usuniecia, lista_zmian, lista_dodan = parsuj_grupowe_awanse_i_usuniecia(
+      zmiany
+  )
+  if not usuniecia and not lista_zmian and not lista_dodan:
     await interaction.response.send_message(
-        "❌ Nie wykryto żadnych zmian w formacie `- 179 178...` ani"
-        " `[32] → [52]`.",
+        "❌ Nie wykryto żadnych zmian w formacie `-153`, `161 na 100`,"
+        " `[32] → [52]` ani `+161 Osoba`.",
         ephemeral=True,
     )
     return
 
   stan = wczytaj_stan_odznak()
-  podglad_tekstu = _format_podgladu_grupowych_zmian(usuniecia, lista_zmian)
+  podglad_tekstu = _format_podgladu_grupowych_zmian(
+      usuniecia, lista_zmian, lista_dodan
+  )
 
   wyslano = await wyslij_oczekujaca_zmiane_odznaki(
       interaction.guild,
@@ -3559,6 +3617,7 @@ async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
           "typ": "awanse_grupowe",
           "usuniecia": usuniecia,
           "zmiany": [[a, b] for a, b in lista_zmian],
+          "dodania": [[nr, os_] for nr, os_ in lista_dodan],
       },
   )
   if not wyslano:
@@ -3572,12 +3631,16 @@ async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
       interaction.guild,
       interaction.user,
       "odznaka_awanse (oczekuje)",
-      f"Usunięć: `{len(usuniecia)}` | Zmian/awansów: `{len(lista_zmian)}`",
+      (
+          f"Usunięć: `{len(usuniecia)}` | Zmian: `{len(lista_zmian)}` |"
+          f" Dodań: `{len(lista_dodan)}`"
+      ),
   )
   await interaction.response.send_message(
-      f"⏳ Wysłano blok **{len(usuniecia)}** usunięć i"
-      f" **{len(lista_zmian)}** zmian/awansów na kanał odznak — kliknij"
-      " **Potwierdź zmianę w grze**, aby zaktualizować listę.",
+      f"⏳ Wysłano blok **{len(usuniecia)}** usunięć,"
+      f" **{len(lista_zmian)}** zmian i **{len(lista_dodan)}** dodań na"
+      " kanał odznak — kliknij **Potwierdź zmianę w grze**, aby"
+      " zaktualizować listę.",
       ephemeral=True,
   )
 
