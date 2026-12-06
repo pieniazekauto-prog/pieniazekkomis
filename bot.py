@@ -44,6 +44,12 @@ ROLE_ZARZADU = {
 }
 ROL_PING_ZARZAD_ID = 1143211475637387407
 
+# Role nadawane przyciskiem "Nadaj job" na Ticket Raport
+ROLE_JOB_RAPORT: list[int] = [
+    1100855989256863764,
+    1100859820602560613,
+]
+
 # Kategoria na której otwierają się wszystkie tickety
 KATEGORIA_TICKETY_ID = 1104250599878430790
 
@@ -165,6 +171,11 @@ async def wyslij_do_kanalu_pmp(
   ch = guild.get_channel(KANAL_PLUSY_MINUSY_POCHWALY_ID)
   if isinstance(ch, discord.TextChannel):
     try:
+      if embed and embed.description:
+        if "━━━━━━━━━━━━━━━━━━━━\n\u200b" not in embed.description:
+          embed.description = (
+              f"{embed.description}\n━━━━━━━━━━━━━━━━━━━━\n\u200b"
+          )
       await ch.send(
           content=content,
           embed=embed,
@@ -555,6 +566,144 @@ def normalizuj_nazwe_ticketu(nazwa: str) -> str:
   return re.sub(r"[^a-z0-9\-_]+", "-", nazwa.lower()).strip("-")[:95]
 
 
+async def znajdz_autora_ticketu(
+    channel: discord.TextChannel | discord.Thread,
+    message: discord.Message | None,
+) -> discord.Member | None:
+  guild = channel.guild
+  if message and message.content:
+    members = wyodrebnij_wielu_czlonkow(message.content, guild)
+    for m in members:
+      if not m.bot and not czy_zarzad(m):
+        return m
+    if members and not members[0].bot:
+      return members[0]
+
+  if isinstance(channel, discord.Thread) and channel.owner:
+    if isinstance(channel.owner, discord.Member) and not channel.owner.bot:
+      return channel.owner
+
+  if isinstance(channel, discord.TextChannel):
+    for target, overwrite in channel.overwrites.items():
+      if isinstance(target, discord.Member) and not target.bot:
+        if overwrite.view_channel and not czy_zarzad(target):
+          return target
+
+  try:
+    async for hist_msg in channel.history(limit=5, oldest_first=True):
+      if hist_msg.content:
+        members = wyodrebnij_wielu_czlonkow(hist_msg.content, guild)
+        for m in members:
+          if not m.bot and not czy_zarzad(m):
+            return m
+        if members and not members[0].bot:
+          return members[0]
+      if isinstance(hist_msg.author, discord.Member) and not hist_msg.author.bot:
+        if not czy_zarzad(hist_msg.author):
+          return hist_msg.author
+  except Exception:
+    pass
+
+  return None
+
+
+class NadajJobOdznakaModal(
+    discord.ui.Modal, title="Nadanie JOB oraz Odznaki"
+):
+  numer_odznaki = discord.ui.TextInput(
+      label="Numer odznaki (np. 172)",
+      placeholder="np. 172",
+      required=True,
+      max_length=20,
+  )
+
+  def __init__(self, panel_message: discord.Message | None = None):
+    super().__init__()
+    self.panel_message = panel_message
+
+  async def on_submit(self, interaction: discord.Interaction):
+    if not czy_zarzad(interaction.user):
+      await interaction.response.send_message(
+          "❌ Tylko **Zarząd LSC** może użyć przycisku **Nadaj job**.",
+          ephemeral=True,
+      )
+      return
+    if not interaction.guild or not isinstance(
+        interaction.channel, (discord.TextChannel, discord.Thread)
+    ) or not isinstance(interaction.user, discord.Member):
+      await interaction.response.send_message(
+          "❌ Ta akcja działa tylko na kanale lub wątku ticketu.",
+          ephemeral=True,
+      )
+      return
+
+    odznaka = self.numer_odznaki.value.strip()
+    if not odznaka:
+      await interaction.response.send_message(
+          "❌ Podaj poprawny numer odznaki.", ephemeral=True
+      )
+      return
+
+    target = await znajdz_autora_ticketu(
+        interaction.channel, self.panel_message or interaction.message
+    )
+
+    nadane_role: list[str] = []
+    bledy_rol: list[str] = []
+
+    if target:
+      role_do_nadania: list[discord.Role] = []
+      for rid in ROLE_JOB_RAPORT:
+        rola = interaction.guild.get_role(rid)
+        if rola:
+          if rola not in target.roles:
+            role_do_nadania.append(rola)
+          nadane_role.append(rola.mention)
+        else:
+          bledy_rol.append(f"`{rid}` (brak roli)")
+      if role_do_nadania:
+        try:
+          await target.add_roles(
+              *role_do_nadania,
+              reason=(
+                  f"Nadanie JOB (odznaka {odznaka}) przez"
+                  f" {interaction.user.display_name}"
+              ),
+          )
+        except discord.Forbidden:
+          bledy_rol.append("Brak uprawnień bota do nadania ról")
+    else:
+      bledy_rol.append("Nie znaleziono pracownika na tym tickecie")
+
+    await interaction.channel.send(
+        content=f"# Nowa Odznaka {odznaka}",
+        allowed_mentions=discord.AllowedMentions(
+            users=False, roles=False, everyone=False
+        ),
+    )
+
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "nadaj_job",
+        (
+            f"Odznaka: `{odznaka}` | Osoba:"
+            f" `{target.display_name if target else 'nieznana'}` | Role:"
+            f" `{', '.join(str(r) for r in ROLE_JOB_RAPORT)}`"
+        ),
+    )
+
+    podsumowanie_rol = (
+        ", ".join(nadane_role) if nadane_role else "brak nadanych ról"
+    )
+    info_blad = f"\n⚠️ Uwaga: {'; '.join(bledy_rol)}" if bledy_rol else ""
+    await interaction.response.send_message(
+        f"✅ Wysłano **`# Nowa Odznaka {odznaka}`** oraz przetworzono role JOB"
+        f" ({podsumowanie_rol}).{info_blad}",
+        ephemeral=True,
+    )
+
+
 class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
   nowa_nazwa = discord.ui.TextInput(
       label="Nowa nazwa kanału / ticketu",
@@ -819,7 +968,10 @@ class DrugiePotwierdzenieZamknieciaView(discord.ui.View):
         child.disabled = True
 
     await interaction.response.edit_message(
-        content="✅ Potwierdzono dwukrotnie (2/2). Rozpoczęto 5s odliczanie na kanale.",
+        content=(
+            "✅ Potwierdzono dwukrotnie (2/2). Rozpoczęto 5s odliczanie na"
+            " kanale."
+        ),
         view=self,
     )
     await uruchom_odliczanie_zamkniecia(
@@ -885,7 +1037,7 @@ class PierwszePotwierdzenieZamknieciaView(discord.ui.View):
 
 
 class PanelRaportuTicketuView(discord.ui.View):
-  """Na raporcie dostępne są Przejmij (Claim) oraz Nazwa (bez Dodaj, Usuń, Zamknij)."""
+  """Na raporcie dostępne są Przejmij (Claim), Nadaj job oraz Nazwa."""
 
   def __init__(self):
     super().__init__(timeout=None)
@@ -921,6 +1073,24 @@ class PanelRaportuTicketuView(discord.ui.View):
 
     await interaction.response.send_message(
         f"✅ {interaction.user.mention} przejął ten raport.", ephemeral=False
+    )
+
+  @discord.ui.button(
+      label="Nadaj job",
+      style=discord.ButtonStyle.success,
+      custom_id="lsc_tt_raport_nadaj_job",
+      emoji="🪪",
+  )
+  async def nadaj_job_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_zarzad(interaction.user):
+      await interaction.response.send_message(
+          "❌ Tylko **Zarząd LSC** może nadać job.", ephemeral=True
+      )
+      return
+    await interaction.response.send_modal(
+        NadajJobOdznakaModal(panel_message=interaction.message)
     )
 
   @discord.ui.button(
