@@ -170,6 +170,11 @@ def format_ping_i_nick(member: discord.Member) -> str:
   return f"{member.mention} (**{czysty_nick}**)"
 
 
+def format_tylko_ping(member: discord.Member) -> str:
+  """Zwraca sam ping użytkownika bez dopisku nicku obok."""
+  return member.mention
+
+
 def format_tylko_nick(member: discord.Member) -> str:
   """Zwraca sam pogrubiony nick użytkownika (bez pinga)."""
   czysty_nick = (
@@ -633,7 +638,7 @@ class PotwierdzPlusInzView(discord.ui.View):
           "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n", ""
       )
       status_blok = (
-          f"✅ · **Zatwierdził:** {format_ping_i_nick(interaction.user)}\n"
+          f"✅ · **Zatwierdził:** {format_tylko_ping(interaction.user)}\n"
           + "\n".join(wyniki)
       )
       stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
@@ -692,7 +697,7 @@ class PotwierdzPlusInzView(discord.ui.View):
           "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n", ""
       )
       status_blok = (
-          f"❌ · **Odrzucił:** {format_ping_i_nick(interaction.user)}"
+          f"❌ · **Odrzucił:** {format_tylko_ping(interaction.user)}"
       )
       stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
       if stopka_linii in opis:
@@ -1702,7 +1707,7 @@ async def plus_cmd(
 
   powod_czysty = czysta_wartosc_kodu(powod)
   osoba_info = format_ping_i_nick(osoba)
-  nadajacy_info = format_ping_i_nick(interaction.user)
+  nadajacy_ping = format_tylko_ping(interaction.user)
   ghost_ping = zbuduj_pingi_pracownikow([osoba])
 
   if czy_tylko_inzynier(interaction.user):
@@ -1724,7 +1729,7 @@ async def plus_cmd(
         "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n\n"
         "📋 **DODATKOWE INFORMACJE**\n"
         f"{LINIA_SZEROKA}\n"
-        f"🔧 · **Wypisał (Inż.):** {nadajacy_info}"
+        f"🔧 · **Wypisał (Inż.):** {nadajacy_ping}"
     )
     embed = discord.Embed(
         title="🔧 LSC 🔧 | OsloRP × PLUSY (DO ZATWIERDZENIA)",
@@ -1772,7 +1777,7 @@ async def plus_cmd(
       f"📝 · **Powód Nadania:** **{powod_czysty}**\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       f"{LINIA_SZEROKA}\n"
-      f"👑 · **Przyznał:** {nadajacy_info}"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × PLUSY",
@@ -1825,7 +1830,7 @@ async def plusy_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
-  nadajacy_info = format_ping_i_nick(interaction.user)
+  nadajacy_ping = format_tylko_ping(interaction.user)
 
   if czy_tylko_inzynier(interaction.user):
     kandydaci: list[str] = []
@@ -1864,7 +1869,7 @@ async def plusy_cmd(
         + "\n\n"
         "📋 **DODATKOWE INFORMACJE**\n"
         f"{LINIA_SZEROKA}\n"
-        f"🔧 · **Wypisał (Inż.):** {nadajacy_info}"
+        f"🔧 · **Wypisał (Inż.):** {nadajacy_ping}"
     )
     embed = discord.Embed(
         title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE (DO ZATWIERDZENIA)",
@@ -1928,7 +1933,7 @@ async def plusy_cmd(
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       f"{LINIA_SZEROKA}\n"
-      f"👑 · **Przyznał:** {nadajacy_info}"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE",
@@ -1985,7 +1990,7 @@ async def minus_cmd(
   )
   powod_czysty = czysta_wartosc_kodu(powod)
   osoba_info = format_ping_i_nick(osoba)
-  nadajacy_info = format_ping_i_nick(interaction.user)
+  nadajacy_ping = format_tylko_ping(interaction.user)
 
   if not ok:
     await interaction.response.send_message(
@@ -2008,7 +2013,7 @@ async def minus_cmd(
       f"📝 · **Powód Nadania:** **{powod_czysty}**{uwaga_degrad}\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       f"{LINIA_SZEROKA}\n"
-      f"👑 · **Przyznał:** {nadajacy_info}"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × MINUSY",
@@ -2063,7 +2068,7 @@ async def minusy_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
-  nadajacy_info = format_ping_i_nick(interaction.user)
+  nadajacy_ping = format_tylko_ping(interaction.user)
   przyznani: list[str] = []
   przyznani_members: list[discord.Member] = []
   pominieti: list[str] = []
@@ -2107,7 +2112,7 @@ async def minusy_cmd(
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       f"{LINIA_SZEROKA}\n"
-      f"👑 · **Przyznał:** {nadajacy_info}"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × MINUSY GRUPOWE",
@@ -2170,7 +2175,7 @@ async def pochwala_cmd(
   )
   powod_czysty = czysta_wartosc_kodu(powod)
   osoba_info = format_ping_i_nick(osoba)
-  nadajacy_info = format_ping_i_nick(interaction.user)
+  nadajacy_ping = format_tylko_ping(interaction.user)
 
   if not ok:
     await interaction.response.send_message(
@@ -2200,7 +2205,7 @@ async def pochwala_cmd(
       f"📝 · **Powód Nadania:** **{powod_czysty}**{info_2_na_2}\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       f"{LINIA_SZEROKA}\n"
-      f"👑 · **Przyznał:** {nadajacy_info}"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × POCHWAŁY",
@@ -2257,7 +2262,7 @@ async def pochwaly_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
-  nadajacy_info = format_ping_i_nick(interaction.user)
+  nadajacy_ping = format_tylko_ping(interaction.user)
   przyznani: list[str] = []
   przyznani_members: list[discord.Member] = []
   pominieti: list[str] = []
@@ -2310,7 +2315,7 @@ async def pochwaly_cmd(
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       f"{LINIA_SZEROKA}\n"
-      f"👑 · **Przyznał:** {nadajacy_info}"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × POCHWAŁY GRUPOWE",
