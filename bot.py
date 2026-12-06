@@ -600,6 +600,10 @@ class PotwierdzPlusInzView(discord.ui.View):
       return
 
     wyniki: list[str] = []
+    nadano_liczba = 0
+    limit_liczba = 0
+    inne_liczba = 0
+
     for uid in ids:
       member = interaction.guild.get_member(uid)
       if not member:
@@ -608,17 +612,29 @@ class PotwierdzPlusInzView(discord.ui.View):
         except discord.NotFound:
           member = None
       if not member:
-        wyniki.append(f"• ID `{uid}` — brak na serwerze")
+        inne_liczba += 1
+        wyniki.append(f"❓ · ID `{uid}` — brak na serwerze")
         continue
 
+      poprzedni_stan = sprawdz_obecny_poziom_plusa(member)
       ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
           interaction.guild, member, interaction.user
       )
       if ok:
+        nadano_liczba += 1
+        dopisek_max = " (**osiągnięto limit 20/20!**)" if stan >= 20 else ""
         wyniki.append(
-            f"⭐ · {format_ping_i_nick(member)} — nowy stan: `{stan}/20`"
+            f"✅ · {format_ping_i_nick(member)} — `{poprzedni_stan}/20` →"
+            f" **`{stan}/20`**{dopisek_max}"
+        )
+      elif stan >= 20:
+        limit_liczba += 1
+        wyniki.append(
+            f"⭐ · {format_ping_i_nick(member)} — **już limit `20/20`**"
+            " (pominięto)"
         )
       else:
+        inne_liczba += 1
         wyniki.append(
             f"⚠️ · {format_ping_i_nick(member)} — {status} (`{stan}/20`)"
         )
@@ -637,8 +653,14 @@ class PotwierdzPlusInzView(discord.ui.View):
       opis = opis.replace(
           "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n", ""
       )
+      podsumowanie_licznikow = (
+          f"📊 · **Podsumowanie:** przyznano **`{nadano_liczba}`**,"
+          f" limit `20/20`: **`{limit_liczba}`**"
+          + (f", inne/brak: **`{inne_liczba}`**" if inne_liczba else "")
+      )
       status_blok = (
           f"✅ · **Zatwierdził:** {format_tylko_ping(interaction.user)}\n"
+          f"{podsumowanie_licznikow}\n"
           + "\n".join(wyniki)
       )
       stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
@@ -655,7 +677,7 @@ class PotwierdzPlusInzView(discord.ui.View):
         interaction.guild,
         interaction.user,
         "zatwierdz_plus_inz",
-        "Zatwierdzono plusa od Inż.: " + "; ".join(wyniki),
+        "Zatwierdzono plusy od Inż.: " + "; ".join(wyniki),
     )
     await interaction.response.send_message(
         "✅ Zatwierdzono plusy:\n" + "\n".join(wyniki),
@@ -811,19 +833,58 @@ def normalizuj_nazwe_ticketu(nazwa: str) -> str:
   return re.sub(r"[^a-z0-9\-_]+", "-", nazwa.lower()).strip("-")[:95]
 
 
+def _wyciagnij_id_z_tekstu(tekst: str | None) -> int | None:
+  if not tekst:
+    return None
+  match = re.search(r"Autor\s*ID:\s*(\d{15,22})", tekst)
+  if match:
+    return int(match.group(1))
+  match_ping = re.search(r"<@!?(\d{15,22})>", tekst)
+  if match_ping:
+    return int(match_ping.group(1))
+  return None
+
+
 async def znajdz_autora_ticketu(
     channel: discord.TextChannel | discord.Thread,
     message: discord.Message | None,
 ) -> discord.Member | None:
   guild = channel.guild
-  if message and message.content:
-    members = wyodrebnij_wielu_czlonkow(message.content, guild)
-    for m in members:
-      if not m.bot and not czy_zarzad(m):
-        return m
-    if members and not members[0].bot:
-      return members[0]
 
+  # 1. Priorytet: zapisane ID autora w temacie kanału (niezmienne po edycji wiadomości)
+  if isinstance(channel, discord.TextChannel) and channel.topic:
+    uid = _wyciagnij_id_z_tekstu(channel.topic)
+    if uid:
+      member = guild.get_member(uid)
+      if not member:
+        try:
+          member = await guild.fetch_member(uid)
+        except discord.NotFound:
+          member = None
+      if member and not member.bot:
+        return member
+
+  # 2. Priorytet: zapisane ID autora w stopce lub treści wiadomości panelu
+  if message:
+    zrodla_panelu = [message.content or ""]
+    for emb in message.embeds:
+      if emb.footer and emb.footer.text:
+        zrodla_panelu.append(emb.footer.text)
+      if emb.description:
+        zrodla_panelu.append(emb.description)
+    for zrodlo in zrodla_panelu:
+      uid = _wyciagnij_id_z_tekstu(zrodlo)
+      if uid:
+        member = guild.get_member(uid)
+        if not member:
+          try:
+            member = await guild.fetch_member(uid)
+          except discord.NotFound:
+            member = None
+        if member and not member.bot:
+          return member
+
+  # 3. Właściciel wątku lub uprawnienia kanału
   if isinstance(channel, discord.Thread) and channel.owner:
     if isinstance(channel.owner, discord.Member) and not channel.owner.bot:
       return channel.owner
@@ -834,6 +895,7 @@ async def znajdz_autora_ticketu(
         if overwrite.view_channel and not czy_zarzad(target):
           return target
 
+  # 4. Fallback: pierwsze wiadomości na kanale
   try:
     async for hist_msg in channel.history(limit=5, oldest_first=True):
       if hist_msg.content:
@@ -1309,8 +1371,14 @@ class PanelRaportuTicketuView(discord.ui.View):
     if interaction.message and interaction.message.embeds:
       embed = interaction.message.embeds[0].copy()
       embed.color = KOLOR_LSC_ZIELONY
+      autor_id = _wyciagnij_id_z_tekstu(
+          embed.footer.text if embed.footer else None
+      )
+      dopisek_autor = f" | Autor ID: {autor_id}" if autor_id else ""
       embed.set_footer(
-          text=f"OSLORP • LSC • Przejął: {interaction.user.display_name}"
+          text=(
+              f"OSLORP • LSC • Przejął: {interaction.user.display_name}{dopisek_autor}"
+          )
       )
       await interaction.message.edit(embed=embed, view=self)
     elif interaction.message:
@@ -1378,8 +1446,14 @@ class PanelAkcjiTicketuView(discord.ui.View):
     if interaction.message and interaction.message.embeds:
       embed = interaction.message.embeds[0].copy()
       embed.color = KOLOR_LSC_ZIELONY
+      autor_id = _wyciagnij_id_z_tekstu(
+          embed.footer.text if embed.footer else None
+      )
+      dopisek_autor = f" | Autor ID: {autor_id}" if autor_id else ""
       embed.set_footer(
-          text=f"OSLORP • LSC • Przejął: {interaction.user.display_name}"
+          text=(
+              f"OSLORP • LSC • Przejął: {interaction.user.display_name}{dopisek_autor}"
+          )
       )
       await interaction.message.edit(embed=embed, view=self)
     elif interaction.message:
@@ -1542,9 +1616,14 @@ async def utworz_ticket_lsc(
   if not czysta_nazwa:
     czysta_nazwa = f"{prefiks}-{interaction.user.id}"
 
+  temat_kanalu = f"Ticket {prefiks.upper()} | Autor ID: {interaction.user.id}"
+  if imie_nazwisko_ic:
+    temat_kanalu += f" | IC: {imie_nazwisko_ic}"
+
   try:
     kanal = await guild.create_text_channel(
         name=czysta_nazwa,
+        topic=temat_kanalu[:1024],
         overwrites=overwrites,
         category=category,
         reason=f"Ticket LSC ({prefiks}) otwarty przez {interaction.user}",
@@ -1569,7 +1648,10 @@ async def utworz_ticket_lsc(
         inline=False,
     )
   embed.set_footer(
-      text="OSLORP • LSC • Zarządzanie ticketem przyciskami poniżej"
+      text=(
+          "OSLORP • LSC • Zarządzanie ticketem przyciskami poniżej |"
+          f" Autor ID: {interaction.user.id}"
+      )
   )
 
   await kanal.send(
