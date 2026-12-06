@@ -163,6 +163,7 @@ BANNER_TICKETY_URL: str | None = None
 # Szeroka linia + niewidoczny rozpychacz wymuszający stałą maksymalną szerokość embeda
 LINIA_SZEROKA = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 MAX_SZEROKOSC_SPACER = "\u2800" * 48
+LINIA_ODZNAKI_KOMPAKT = "━━━━━━━━━━━━━━━━━━━━━━━"
 
 # Spójna paleta kolorów LSC
 KOLOR_LSC_CZERWONY = discord.Color.from_str("#E74C3C")
@@ -2309,25 +2310,21 @@ def zbuduj_embed_oczekujacej_zmiany_odznaki(
     wywolujacy: discord.Member,
     kolor: discord.Color = KOLOR_LSC_ZLOTO,
 ) -> discord.Embed:
-  """Buduje estetyczny embed oczekujący na potwierdzenie zmiany w grze."""
+  """Kompaktowy embed oczekujący na potwierdzenie zmiany odznaki w grze."""
   opis = (
-      "📋 **SZCZEGÓŁY ZMIANY ODZNAKI**\n"
-      f"{LINIA_SZEROKA}\n"
-      f"```text\n{blok_zmian}\n```\n"
-      "⏳ · **Status:** **Oczekuje na wykonanie w grze**\n"
-      "👇 · Kliknij **Potwierdź zmianę w grze**, aby zaktualizować listę.\n\n"
-      "👑 **ZGŁOSZENIE**\n"
-      f"{LINIA_SZEROKA}\n"
+      f"```text\n{blok_zmian}\n```"
+      "⏳ · **Status:** Oczekuje na wykonanie w grze\n"
+      "👇 · Kliknij **Potwierdź zmianę w grze**, aby zaktualizować listę.\n"
+      f"{LINIA_ODZNAKI_KOMPAKT}\n"
       f"🛡️ · **Wystawił:** **{czysta_wartosc_kodu(wywolujacy.display_name)}**"
   )
   embed = discord.Embed(
-      title=f"🔧 LSC 🔧 | OsloRP × {tytul_akcji}",
+      title=f"🔧 LSC 🔧 | {tytul_akcji}",
       description=opis,
       color=kolor,
       timestamp=datetime.now(),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Panel Odznak")
-  wymus_max_szerokosc_embeda(embed)
   return embed
 
 
@@ -2377,7 +2374,7 @@ def parsuj_grupowe_awanse_i_usuniecia(
 ) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
   """
   Parsuje blok cotygodniowych zmian / awansów, np.:
-  - 179 178 175 ... lub -153
+- 179 178 175 ... lub -153
   [32] → [52] lub 161 na 100
   +161 Nate Nevada lub + 172 Mao Wang
   Zwraca: (usuniecia, zmiany [(stary, nowy)], dodania [(numer, osoba)])
