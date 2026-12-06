@@ -1766,7 +1766,7 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
 
 
 # ==============================================================================
-# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK (WIDEŁKI, RANGI, KOLEJNOŚĆ, SZUKANIE NA DC)
+# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK (FIOLET, BEZ PINGÓW, WIDEŁKI, KOLEJNOŚĆ)
 # ==============================================================================
 def _normalizuj_nazwe(tekst: str) -> str:
   bez_znakow = unicodedata.normalize("NFKD", tekst.lower())
@@ -1819,21 +1819,25 @@ def znajdz_osobe_na_dc(
   return najlepszy_member if najlepszy_wynik >= 75 else None
 
 
-def format_wpis_odznaki(guild: discord.Guild | None, item: dict) -> str:
+def format_wpis_odznaki(item: dict) -> str:
+  """Zwraca wpis w czystej formie tekstowej bez pingów."""
   numer = str(item.get("numer", "")).strip()
   osoba = str(item.get("osoba", "")).strip()
-  user_id = item.get("user_id")
-
-  member: discord.Member | None = None
-  if guild:
-    if user_id:
-      member = guild.get_member(int(user_id))
-    if not member:
-      member = znajdz_osobe_na_dc(guild, osoba)
-
-  if member:
-    return f"[{numer}] - {osoba} ({member.mention})"
   return f"[{numer}] - {osoba}"
+
+
+def _nazwa_sekcji_bez_pingu(
+    guild: discord.Guild | None, role_id: int, zakres: str
+) -> str:
+  rola = guild.get_role(role_id) if guild else None
+  nazwa_roli = rola.name.strip() if rola and rola.name else ""
+  if nazwa_roli and zakres:
+    return f"> {nazwa_roli} ({zakres})"
+  if nazwa_roli:
+    return f"> {nazwa_roli}"
+  if zakres:
+    return f"> {zakres}"
+  return f"> Ranga {role_id}"
 
 
 def _wyciagnij_liczbe_odznaki(numer: str) -> int | None:
@@ -1979,14 +1983,14 @@ def zbuduj_embed_listy_odznak(
     zakres = str(r.get("zakres", "")).strip()
     key = str(r.get("key", f"r_{role_id}"))
 
-    naglowek = f"> <@&{role_id}>" + (f" {zakres}" if zakres else "")
+    naglowek = _nazwa_sekcji_bez_pingu(guild, role_id, zakres)
     linie.append("")
     linie.append(naglowek)
 
     lista = sorted(wpisy_map.get(key, []), key=_klucz_numeryczny)
     if lista:
       for item in lista:
-        linie.append(format_wpis_odznaki(guild, item))
+        linie.append(format_wpis_odznaki(item))
 
   opis = "\n".join(linie).strip()
   if len(opis) > 3900:
@@ -1995,7 +1999,7 @@ def zbuduj_embed_listy_odznak(
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × ODZNAKI",
       description=opis,
-      color=KOLOR_LSC_NIEBIESKI,
+      color=KOLOR_LSC_FIOLET,
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Lista Odznak")
   wymus_max_szerokosc_embeda(embed)
@@ -2018,9 +2022,7 @@ async def synchronizuj_embed_odznak(
       msg = await ch.fetch_message(int(msg_id))
       await msg.edit(
           embed=embed,
-          allowed_mentions=discord.AllowedMentions(
-              users=True, roles=False, everyone=False
-          ),
+          allowed_mentions=discord.AllowedMentions.none(),
       )
       return msg
     except discord.NotFound:
@@ -2028,9 +2030,7 @@ async def synchronizuj_embed_odznak(
 
   nowa_msg = await ch.send(
       embed=embed,
-      allowed_mentions=discord.AllowedMentions(
-          users=True, roles=False, everyone=False
-      ),
+      allowed_mentions=discord.AllowedMentions.none(),
   )
   stan["message_id"] = nowa_msg.id
   zapisz_stan_odznak(stan)
@@ -2303,9 +2303,7 @@ async def wyslij_oczekujaca_zmiane_odznaki(
           " wykonaniu, aby zaktualizować embed i usunąć tę wiadomość."
       ),
       view=PotwierdzZmianeOdznakiView(),
-      allowed_mentions=discord.AllowedMentions(
-          users=False, roles=False, everyone=False
-      ),
+      allowed_mentions=discord.AllowedMentions.none(),
   )
   stan.setdefault("oczekujace", {})[str(msg.id)] = akcja_payload
   zapisz_stan_odznak(stan)
@@ -2324,4 +2322,1193 @@ async def on_ready():
   bot.add_view(PotwierdzPlusInzView())
   bot.add_view(PotwierdzZmianeOdznakiView())
 
-  print(f"Zalogowano jako {bot.
+  print(f"Zalogowano jako {bot.user} (LSC Kadra, Tickety & Odznaki)")
+  try:
+    for guild in bot.guilds:
+      bot.tree.clear_commands(guild=guild)
+      await bot.tree.sync(guild=guild)
+
+    synced = await bot.tree.sync()
+    print(f"Zsynchronizowano {len(synced)} komend ukośnika.")
+  except Exception as e:
+    print(f"Błąd synchronizacji komend: {e}")
+
+
+# ==============================================================================
+# 8. KOMENDY: PLUSY, MINUSY, POCHWAŁY + TICKETY + ODZNAKI
+# ==============================================================================
+@bot.tree.command(
+    name="plus",
+    description="[Kadra LSC] Nadaj +1 plusa (dla Inż. wymaga zatwierdzenia Zarządu)",
+)
+@app_commands.describe(
+    osoba="Pracownik, któremu nadajesz plusa",
+    powod="Powód przyznania plusa",
+)
+async def plus_cmd(
+    interaction: discord.Interaction, osoba: discord.Member, powod: str
+):
+  if not czy_kadra_pmp(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do nadawania plusów.", ephemeral=True
+    )
+    return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
+
+  powod_czysty = czysta_wartosc_kodu(powod)
+  osoba_info = format_ping_i_nick(osoba)
+  nadajacy_ping = format_tylko_ping(interaction.user)
+  ghost_ping = zbuduj_pingi_pracownikow([osoba])
+
+  if czy_tylko_inzynier(interaction.user):
+    obecny_stan = sprawdz_obecny_poziom_plusa(osoba)
+    if obecny_stan >= 20:
+      await interaction.response.send_message(
+          f"⚠️ Nie wysłano wniosku dla {osoba_info}: **Limit 20/20 plusów osiągnięty** (`20/20`).",
+          ephemeral=True,
+      )
+      return
+
+    opis = (
+        "👤 **INFORMACJE O PRACOWNIKU**\n"
+        f"{LINIA_SZEROKA}\n"
+        f"🪪 · **Pracownik:** {osoba_info}\n"
+        "➕ · **Wnioskowane Plusy:** `1`\n"
+        f"⭐ · **Aktualny Stan Plusów:** `{obecny_stan}/20` → `{obecny_stan + 1}/20`\n"
+        f"📝 · **Powód Nadania:** **{powod_czysty}**\n"
+        "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n\n"
+        "📋 **DODATKOWE INFORMACJE**\n"
+        f"{LINIA_SZEROKA}\n"
+        f"🔧 · **Wypisał (Inż.):** {nadajacy_ping}"
+    )
+    embed = discord.Embed(
+        title="🔧 LSC 🔧 | OsloRP × PLUSY (DO ZATWIERDZENIA)",
+        description=opis,
+        color=KOLOR_LSC_ZLOTO,
+        timestamp=datetime.now(),
+    )
+    embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+    await wyslij_do_kanalu_pmp(
+        interaction.guild,
+        embed=embed,
+        ghost_ping_content=ghost_ping,
+        view=PotwierdzPlusInzView([osoba.id]),
+    )
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "plus (oczekuje na Zarząd)",
+        f"Osoba: {osoba_info} | Aktualny stan: `{obecny_stan}/20` | Powód: `{powod_czysty}`",
+    )
+    await interaction.response.send_message(
+        f"⏳ Wysłano propozycję +1 plusa dla {osoba_info} — **czeka na potwierdzenie Zarządu**.",
+        ephemeral=True,
+    )
+    return
+
+  ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
+      interaction.guild, osoba, interaction.user
+  )
+
+  if not ok:
+    await interaction.response.send_message(
+        f"⚠️ Nie przyznano plusa dla {osoba_info}: **{status}** (`{stan}/20`).",
+        ephemeral=True,
+    )
+    return
+
+  opis = (
+      "👤 **INFORMACJE O PRACOWNIKU**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"🪪 · **Pracownik:** {osoba_info}\n"
+      "➕ · **Nadano Plusów:** `1`\n"
+      f"⭐ · **Aktualny Stan Plusów:** `{stan}/20`\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × PLUSY",
+      description=opis,
+      color=KOLOR_LSC_ZIELONY,
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(
+      interaction.guild, embed=embed, ghost_ping_content=ghost_ping
+  )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "plus",
+      f"Osoba: {osoba_info} | Stan: `{stan}/20` | Powód: `{powod_czysty}`",
+  )
+  await interaction.response.send_message(
+      f"✅ Przyznano +1 plusa dla {osoba_info} (`{stan}/20`).",
+      ephemeral=True,
+  )
+
+
+@bot.tree.command(
+    name="plusy",
+    description="[Kadra LSC] Nadaj +1 plusa wielu osobom naraz (dla Inż. wymaga Zarządu)",
+)
+@app_commands.describe(
+    osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
+    powod="Wspólny powód przyznania plusów",
+)
+async def plusy_cmd(
+    interaction: discord.Interaction, osoby: str, powod: str
+):
+  if not czy_kadra_pmp(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do nadawania plusów.", ephemeral=True
+    )
+    return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
+
+  members = wyodrebnij_wielu_czlonkow(osoby, interaction.guild)
+  if not members:
+    await interaction.response.send_message(
+        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID.",
+        ephemeral=True,
+    )
+    return
+
+  powod_czysty = czysta_wartosc_kodu(powod)
+  nadajacy_ping = format_tylko_ping(interaction.user)
+
+  if czy_tylko_inzynier(interaction.user):
+    kandydaci: list[str] = []
+    kandydaci_members: list[discord.Member] = []
+    kandydaci_id: list[int] = []
+    pominieti: list[str] = []
+
+    for m in members:
+      obecny_stan = sprawdz_obecny_poziom_plusa(m)
+      if obecny_stan >= 20:
+        pominieti.append(
+            f"• {format_ping_i_nick(m)} (Limit 20/20 plusów osiągnięty)"
+        )
+      else:
+        kandydaci_members.append(m)
+        kandydaci_id.append(m.id)
+        kandydaci.append(
+            f"⭐ · {format_ping_i_nick(m)} — stan: `{obecny_stan}/20` →"
+            f" `{obecny_stan + 1}/20`"
+        )
+
+    if not kandydaci:
+      await interaction.response.send_message(
+          "⚠️ Nikomu nie wysłano wniosku o plusa:\n" + "\n".join(pominieti),
+          ephemeral=True,
+      )
+      return
+
+    opis = (
+        "👥 **INFORMACJE O PRACOWNIKACH**\n"
+        f"{LINIA_SZEROKA}\n"
+        "➕ · **Wnioskowane Plusy:** `1` / osoba\n"
+        f"📝 · **Powód Nadania:** **{powod_czysty}**\n"
+        "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n\n"
+        + "\n".join(kandydaci)
+        + "\n\n"
+        "📋 **DODATKOWE INFORMACJE**\n"
+        f"{LINIA_SZEROKA}\n"
+        f"🔧 · **Wypisał (Inż.):** {nadajacy_ping}"
+    )
+    embed = discord.Embed(
+        title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE (DO ZATWIERDZENIA)",
+        description=opis,
+        color=KOLOR_LSC_ZLOTO,
+        timestamp=datetime.now(),
+    )
+    embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+    await wyslij_do_kanalu_pmp(
+        interaction.guild,
+        embed=embed,
+        ghost_ping_content=zbuduj_pingi_pracownikow(kandydaci_members),
+        view=PotwierdzPlusInzView(kandydaci_id),
+    )
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "plusy (oczekuje na Zarząd)",
+        f"Wniosek dla {len(kandydaci)} os. | Powód: `{powod_czysty}`",
+    )
+
+    info_dod = (
+        "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
+    )
+    await interaction.response.send_message(
+        f"⏳ Wysłano wniosek o plusy dla **{len(kandydaci)}** osób — **czeka na potwierdzenie Zarządu**.{info_dod}",
+        ephemeral=True,
+    )
+    return
+
+  przyznani: list[str] = []
+  przyznani_members: list[discord.Member] = []
+  pominieti_zarzad: list[str] = []
+
+  for m in members:
+    ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
+        interaction.guild, m, interaction.user
+    )
+    if ok:
+      przyznani_members.append(m)
+      przyznani.append(f"⭐ · {format_ping_i_nick(m)} — stan: `{stan}/20`")
+    else:
+      pominieti_zarzad.append(
+          f"• {format_ping_i_nick(m)} ({status} — `{stan}/20`)"
+      )
+
+  if not przyznani:
+    await interaction.response.send_message(
+        "⚠️ Nikomu nie przyznano plusa:\n" + "\n".join(pominieti_zarzad),
+        ephemeral=True,
+    )
+    return
+
+  opis = (
+      "👥 **INFORMACJE O PRACOWNIKACH**\n"
+      f"{LINIA_SZEROKA}\n"
+      "➕ · **Nadano Plusów:** `1` / osoba\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**\n\n"
+      + "\n".join(przyznani)
+      + "\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE",
+      description=opis,
+      color=KOLOR_LSC_ZIELONY,
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow(przyznani_members),
+  )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "plusy",
+      f"Przyznano dla {len(przyznani)} os. | Powód: `{powod_czysty}`",
+  )
+
+  info_dod = (
+      "\n⚠️ Pominięto:\n" + "\n".join(pominieti_zarzad)
+      if pominieti_zarzad
+      else ""
+  )
+  await interaction.response.send_message(
+      f"✅ Wysłano plusy dla **{len(przyznani)}** osób.{info_dod}",
+      ephemeral=True,
+  )
+
+
+@bot.tree.command(
+    name="minus",
+    description="[Kadra LSC] Nadaj kolejny próg minusa (-1/3, -2/3, -3/3)",
+)
+@app_commands.describe(
+    osoba="Pracownik, któremu nadajesz minusa",
+    powod="Powód przyznania minusa",
+)
+async def minus_cmd(
+    interaction: discord.Interaction, osoba: discord.Member, powod: str
+):
+  if not czy_kadra_pmp(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do nadawania minusów.", ephemeral=True
+    )
+    return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
+
+  ok, poziom, etykieta, status = await nadaj_kolejny_minus_pracownikowi(
+      interaction.guild, osoba, interaction.user
+  )
+  powod_czysty = czysta_wartosc_kodu(powod)
+  osoba_info = format_ping_i_nick(osoba)
+  nadajacy_ping = format_tylko_ping(interaction.user)
+
+  if not ok:
+    await interaction.response.send_message(
+        f"⚠️ Nie przyznano minusa dla {osoba_info}: **{status}**.",
+        ephemeral=True,
+    )
+    return
+
+  uwaga_degrad = (
+      "\n🚨 · **UWAGA:** Pracownik osiągnął **`-3/3`** minusów — **wymagana"
+      " degradacja**!"
+      if poziom == 3
+      else ""
+  )
+  opis = (
+      "👤 **INFORMACJE O PRACOWNIKU**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"🪪 · **Pracownik:** {osoba_info}\n"
+      f"🔻 · **Aktualny Próg Minusów:** `{etykieta}`\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**{uwaga_degrad}\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × MINUSY",
+      description=opis,
+      color=KOLOR_LSC_CZERWONY,
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow([osoba]),
+      view=CofnijMinusView([osoba.id]),
+  )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "minus",
+      f"Osoba: {osoba_info} | Próg: `{etykieta}` | Powód: `{powod_czysty}`",
+  )
+  await interaction.response.send_message(
+      f"✅ Nadano próg `{etykieta}` dla {osoba_info}.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="minusy",
+    description="[Kadra LSC] Nadaj kolejny próg minusa wielu osobom naraz",
+)
+@app_commands.describe(
+    osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
+    powod="Wspólny powód przyznania minusów",
+)
+async def minusy_cmd(
+    interaction: discord.Interaction, osoby: str, powod: str
+):
+  if not czy_kadra_pmp(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do nadawania minusów.", ephemeral=True
+    )
+    return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
+
+  members = wyodrebnij_wielu_czlonkow(osoby, interaction.guild)
+  if not members:
+    await interaction.response.send_message(
+        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID.",
+        ephemeral=True,
+    )
+    return
+
+  powod_czysty = czysta_wartosc_kodu(powod)
+  nadajacy_ping = format_tylko_ping(interaction.user)
+  przyznani: list[str] = []
+  przyznani_members: list[discord.Member] = []
+  pominieti: list[str] = []
+  przyznane_id: list[int] = []
+  ma_trzy_minusy = False
+
+  for m in members:
+    ok, poziom, etykieta, status = await nadaj_kolejny_minus_pracownikowi(
+        interaction.guild, m, interaction.user
+    )
+    if ok:
+      przyznani_members.append(m)
+      przyznane_id.append(m.id)
+      dopisek_3 = " — **DEGRAD (`-3/3`)!**" if poziom == 3 else ""
+      if poziom == 3:
+        ma_trzy_minusy = True
+      przyznani.append(
+          f"🔻 · {format_ping_i_nick(m)} — próg: `{etykieta}`{dopisek_3}"
+      )
+    else:
+      pominieti.append(f"• {format_ping_i_nick(m)} ({status})")
+
+  if not przyznani:
+    await interaction.response.send_message(
+        "⚠️ Nikomu nie przyznano minusa:\n" + "\n".join(pominieti),
+        ephemeral=True,
+    )
+    return
+
+  uwaga_degrad = (
+      "\n🚨 · **UWAGA:** Wśród oznaczonych są osoby z **`-3/3`** minusów —"
+      " **należy nadać degradację**!"
+      if ma_trzy_minusy
+      else ""
+  )
+  opis = (
+      "👥 **INFORMACJE O PRACOWNIKACH**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**{uwaga_degrad}\n\n"
+      + "\n".join(przyznani)
+      + "\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × MINUSY GRUPOWE",
+      description=opis,
+      color=KOLOR_LSC_CZERWONY,
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow(przyznani_members),
+      view=CofnijMinusView(przyznane_id),
+  )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "minusy",
+      f"Przyznano dla {len(przyznani)} os. | Powód: `{powod_czysty}`",
+  )
+
+  info_dod = (
+      "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
+  )
+  await interaction.response.send_message(
+      f"✅ Wysłano minusy dla **{len(przyznani)}** osób.{info_dod}",
+      ephemeral=True,
+  )
+
+
+@bot.tree.command(
+    name="pochwala",
+    description="[Kadra LSC] Nadaj pochwałę (1/2 lub 2/2; przy 2/2 przyznaje +1 plusa)",
+)
+@app_commands.describe(
+    osoba="Pracownik, któremu nadajesz pochwałę",
+    powod="Powód przyznania pochwały",
+)
+async def pochwala_cmd(
+    interaction: discord.Interaction, osoba: discord.Member, powod: str
+):
+  if not czy_kadra_pmp(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do nadawania pochwał.", ephemeral=True
+    )
+    return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
+
+  (
+      ok,
+      poziom,
+      etykieta,
+      dodano_plusa,
+      stan_plusow,
+      info_plusa,
+  ) = await nadaj_kolejna_pochwale_pracownikowi(
+      interaction.guild, osoba, interaction.user
+  )
+  powod_czysty = czysta_wartosc_kodu(powod)
+  osoba_info = format_ping_i_nick(osoba)
+  nadajacy_ping = format_tylko_ping(interaction.user)
+
+  if not ok:
+    await interaction.response.send_message(
+        f"⚠️ Nie przyznano pochwały dla {osoba_info}: **{info_plusa}**.",
+        ephemeral=True,
+    )
+    return
+
+  info_2_na_2 = ""
+  if poziom == 2:
+    if dodano_plusa:
+      info_2_na_2 = (
+          "\n⭐ · **POCHWAŁA 2/2:** Osiągnięto pełne `2/2` pochwał —"
+          f" **przyznano +1 plusa** (aktualnie `{stan_plusow}/20`)!"
+      )
+    else:
+      info_2_na_2 = (
+          "\n⭐ · **POCHWAŁA 2/2:** Osiągnięto pełne `2/2` pochwał"
+          f" (*plus nieprzyznany: {info_plusa}*)."
+      )
+
+  opis = (
+      "👤 **INFORMACJE O PRACOWNIKU**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"🪪 · **Pracownik:** {osoba_info}\n"
+      f"🏅 · **Poziom Pochwały:** `{etykieta}`\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**{info_2_na_2}\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × POCHWAŁY",
+      description=opis,
+      color=KOLOR_LSC_NIEBIESKI,
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow([osoba]),
+  )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "pochwala",
+      (
+          f"Osoba: {osoba_info} | Pochwała: `{etykieta}` | Plus:"
+          f" `{dodano_plusa}` | Powód: `{powod_czysty}`"
+      ),
+  )
+  await interaction.response.send_message(
+      f"✅ Nadano pochwałę `{etykieta}` dla {osoba_info}.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="pochwaly",
+    description="[Kadra LSC] Nadaj pochwałę wielu osobom naraz (1/2 lub 2/2)",
+)
+@app_commands.describe(
+    osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
+    powod="Wspólny powód przyznania pochwał",
+)
+async def pochwaly_cmd(
+    interaction: discord.Interaction, osoby: str, powod: str
+):
+  if not czy_kadra_pmp(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do nadawania pochwał.", ephemeral=True
+    )
+    return
+  if not interaction.guild or not isinstance(interaction.user, discord.Member):
+    return
+
+  members = wyodrebnij_wielu_czlonkow(osoby, interaction.guild)
+  if not members:
+    await interaction.response.send_message(
+        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID.",
+        ephemeral=True,
+    )
+    return
+
+  powod_czysty = czysta_wartosc_kodu(powod)
+  nadajacy_ping = format_tylko_ping(interaction.user)
+  przyznani: list[str] = []
+  przyznani_members: list[discord.Member] = []
+  pominieti: list[str] = []
+  byl_plus_z_pochwaly = False
+
+  for m in members:
+    (
+        ok,
+        poziom,
+        etykieta,
+        dodano_plusa,
+        stan_plusow,
+        info_plusa,
+    ) = await nadaj_kolejna_pochwale_pracownikowi(
+        interaction.guild, m, interaction.user
+    )
+    if ok:
+      przyznani_members.append(m)
+      dopisek_plus = ""
+      if poziom == 2:
+        if dodano_plusa:
+          byl_plus_z_pochwaly = True
+          dopisek_plus = f" — **+1 PLUS (`{stan_plusow}/20`)!**"
+        else:
+          dopisek_plus = f" (*plus: {info_plusa}*)"
+      przyznani.append(
+          f"🏅 · {format_ping_i_nick(m)} — pochwała: `{etykieta}`{dopisek_plus}"
+      )
+    else:
+      pominieti.append(f"• {format_ping_i_nick(m)} ({info_plusa})")
+
+  if not przyznani:
+    await interaction.response.send_message(
+        "⚠️ Nikomu nie przyznano pochwały:\n" + "\n".join(pominieti),
+        ephemeral=True,
+    )
+    return
+
+  info_dod_embed = (
+      "\n⭐ · **INFO:** Pochwały na poziomie `2/2` automatycznie przyznały"
+      " **+1 plusa**!"
+      if byl_plus_z_pochwaly
+      else ""
+  )
+  opis = (
+      "👥 **INFORMACJE O PRACOWNIKACH**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"📝 · **Powód Nadania:** **{powod_czysty}**{info_dod_embed}\n\n"
+      + "\n".join(przyznani)
+      + "\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_ping}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × POCHWAŁY GRUPOWE",
+      description=opis,
+      color=KOLOR_LSC_NIEBIESKI,
+      timestamp=datetime.now(),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow(przyznani_members),
+  )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "pochwaly",
+      f"Przyznano dla {len(przyznani)} os. | Powód: `{powod_czysty}`",
+  )
+
+  info_dod = (
+      "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
+  )
+  await interaction.response.send_message(
+      f"✅ Wysłano pochwały dla **{len(przyznani)}** osób.{info_dod}",
+      ephemeral=True,
+  )
+
+
+# --- KOMENDY ODZNAK (FIOLET, BEZ PINGÓW, AUTOMATYCZNE WIDEŁKI) ---
+@bot.tree.command(
+    name="odznaka_dodaj",
+    description="[Kadra LSC] Zgłoś dodanie odznaki — sam dobierze sekcję po widełkach",
+)
+@app_commands.describe(
+    numer="Numer odznaki, np. 17",
+    osoba="Imię i nazwisko, np. Fade Rudson",
+    ranga="Opcjonalne konkretne ID rangi (gdy puste, dobiera po widełkach)",
+    zakres="Opcjonalny tekst zakresu przy nowej randze, np. 14 do 29",
+)
+async def odznaka_dodaj_cmd(
+    interaction: discord.Interaction,
+    numer: str,
+    osoba: str,
+    ranga: str | None = None,
+    zakres: str = "",
+):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  numer_czysty = numer.strip()
+  osoba_czysty = osoba.strip()
+
+  role_id: int | None = None
+  if ranga and ranga.strip():
+    match_role = re.search(r"(\d{15,22})", ranga.strip())
+    if not match_role:
+      await interaction.response.send_message(
+          "❌ Podaj poprawne ID rangi lub zostaw to pole puste dla automatycznych"
+          " widełek.",
+          ephemeral=True,
+      )
+      return
+    role_id = int(match_role.group(1))
+
+  stan = wczytaj_stan_odznak()
+  sec_istniejace, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], numer_czysty)
+  if sec_istniejace:
+    await interaction.response.send_message(
+        f"⚠️ Odznaka `{numer_czysty}` jest już przypisana na liście.",
+        ephemeral=True,
+    )
+    return
+
+  if role_id is None:
+    sek_widelki, _ = dopasuj_sekcje_po_widelkach(stan, numer_czysty)
+    if sek_widelki is None:
+      await interaction.response.send_message(
+          f"⚠️ Nie znaleziono widełek pasujących do numeru `{numer_czysty}`."
+          " Podaj parametr `ranga` z ID rangi.",
+          ephemeral=True,
+      )
+      return
+
+  log_linia = f"+ {numer_czysty} {osoba_czysty}"
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      log_linia,
+      {
+          "typ": "dodaj",
+          "numer": numer_czysty,
+          "osoba": osoba_czysty,
+          "role_id": role_id,
+          "zakres": zakres.strip(),
+          "log_linia": log_linia,
+      },
+  )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "odznaka_dodaj (oczekuje)",
+      f"{log_linia} | Ranga: `{role_id or 'auto po widełkach'}`",
+  )
+  await interaction.response.send_message(
+      f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
+      " w grze**, aby wrzucić wpis do odpowiednich widełek.",
+      ephemeral=True,
+  )
+
+
+@bot.tree.command(
+    name="odznaka_usun",
+    description="[Kadra LSC] Zgłoś usunięcie odznaki z listy",
+)
+@app_commands.describe(
+    numer="Numer odznaki do usunięcia, np. 17",
+)
+async def odznaka_usun_cmd(interaction: discord.Interaction, numer: str):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  numer_czysty = numer.strip()
+  stan = wczytaj_stan_odznak()
+  sec_key, _, item = _znajdz_wpis_po_numerze(stan["wpisy"], numer_czysty)
+  if sec_key is None or item is None:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono odznaki `{numer_czysty}` na liście.",
+        ephemeral=True,
+    )
+    return
+
+  log_linia = f"- {item['numer']} {item['osoba']}"
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      log_linia,
+      {
+          "typ": "usun",
+          "numer": str(item["numer"]),
+          "osoba": str(item["osoba"]),
+          "log_linia": log_linia,
+      },
+  )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "odznaka_usun (oczekuje)",
+      log_linia,
+  )
+  await interaction.response.send_message(
+      f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
+      " w grze**, gdy zdejmiesz odznakę na serwerze.",
+      ephemeral=True,
+  )
+
+
+@bot.tree.command(
+    name="odznaka_zmien",
+    description="[Kadra LSC] Zmień numer odznaki, osobę lub przenieś po widełkach / randze",
+)
+@app_commands.describe(
+    obecny_numer="Obecny numer odznaki, np. 17",
+    nowy_numer="Nowy numer (opcjonalnie), np. 34",
+    nowa_osoba="Nowe imię i nazwisko (opcjonalnie)",
+    nowa_ranga="Nowe ID rangi (opcjonalnie; przy zmianie numeru sam dobierze widełki)",
+)
+async def odznaka_zmien_cmd(
+    interaction: discord.Interaction,
+    obecny_numer: str,
+    nowy_numer: str | None = None,
+    nowa_osoba: str | None = None,
+    nowa_ranga: str | None = None,
+):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  obecny_czysty = obecny_numer.strip()
+  stan = wczytaj_stan_odznak()
+  sec_key, _, item = _znajdz_wpis_po_numerze(stan["wpisy"], obecny_czysty)
+  if sec_key is None or item is None:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono odznaki `{obecny_czysty}` na liście.",
+        ephemeral=True,
+    )
+    return
+
+  if not nowy_numer and not nowa_osoba and not nowa_ranga:
+    await interaction.response.send_message(
+        "❌ Podaj przynajmniej jedną zmianę: `nowy_numer`, `nowa_osoba` lub"
+        " `nowa_ranga`.",
+        ephemeral=True,
+    )
+    return
+
+  nowa_role_id: int | None = None
+  if nowa_ranga and nowa_ranga.strip():
+    match_r = re.search(r"(\d{15,22})", nowa_ranga.strip())
+    if not match_r:
+      await interaction.response.send_message(
+          "❌ Podaj poprawne ID nowej rangi.", ephemeral=True
+      )
+      return
+    nowa_role_id = int(match_r.group(1))
+
+  stary_numer = str(item["numer"])
+  stara_osoba = str(item["osoba"])
+  wynik_numer = (
+      nowy_numer.strip() if nowy_numer and nowy_numer.strip() else stary_numer
+  )
+  wynik_osoba = (
+      nowa_osoba.strip() if nowa_osoba and nowa_osoba.strip() else stara_osoba
+  )
+
+  if wynik_numer != stary_numer:
+    zajete_sec, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], wynik_numer)
+    if zajete_sec:
+      await interaction.response.send_message(
+          f"⚠️ Numer `{wynik_numer}` jest już zajęty na liście.", ephemeral=True
+      )
+      return
+
+  if wynik_numer != stary_numer:
+    log_linia = f"{stary_numer} {wynik_osoba} na {wynik_numer}"
+  elif wynik_osoba != stara_osoba:
+    log_linia = f"{wynik_numer} {stara_osoba} na {wynik_osoba}"
+  else:
+    log_linia = f"{wynik_numer} {wynik_osoba}"
+
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      log_linia,
+      {
+          "typ": "zmien",
+          "obecny_numer": stary_numer,
+          "nowy_numer": wynik_numer,
+          "nowa_osoba": wynik_osoba,
+          "nowa_role_id": nowa_role_id,
+          "log_linia": log_linia,
+      },
+  )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "odznaka_zmien (oczekuje)",
+      log_linia,
+  )
+  await interaction.response.send_message(
+      f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
+      " w grze**, aby zaktualizować wpis i widełki.",
+      ephemeral=True,
+  )
+
+
+@bot.tree.command(
+    name="odznaka_import_pelny",
+    description="[Kadra LSC] Importuj całą listę z podziałem na rangi/widełki bez pingów",
+)
+@app_commands.describe(
+    lista="Wklej całą listę z nagłówkami > <@&ID> oraz wpisami [numer] - Osoba",
+    nadpisz="Czy wyczyścić poprzednią listę przed importem (domyślnie: True)",
+)
+async def odznaka_import_pelny_cmd(
+    interaction: discord.Interaction,
+    lista: str,
+    nadpisz: bool = True,
+):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  sekcje_parsowane, wpisy_parsowane = parsuj_liste_odznak_z_rangami(lista)
+  if not wpisy_parsowane:
+    await interaction.response.send_message(
+        "❌ Nie wykryto żadnych wpisów w formacie `[numer] - Imię Nazwisko`.",
+        ephemeral=True,
+    )
+    return
+
+  stan = _domyslny_stan_odznak() if nadpisz else wczytaj_stan_odznak()
+  stan["channel_id"] = KANAL_ODZNAKI_ID
+
+  for sek in sekcje_parsowane:
+    _znajdz_lub_utworz_range(
+        stan, int(sek["role_id"]), str(sek.get("zakres", ""))
+    )
+
+  dodane = 0
+  dopasowani_dc = 0
+  pominiete_duplikaty = 0
+
+  for wpis in wpisy_parsowane:
+    numer = wpis["numer"]
+    osoba = wpis["osoba"]
+    key = wpis["key"]
+
+    istniejace, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], numer)
+    if istniejace:
+      pominiete_duplikaty += 1
+      continue
+
+    dopasowany_widelkami, _ = dopasuj_sekcje_po_widelkach(stan, numer)
+    docelowy_key = dopasowany_widelkami or key
+
+    stan["wpisy"].setdefault(docelowy_key, [])
+    member = znajdz_osobe_na_dc(interaction.guild, osoba)
+    if member:
+      dopasowani_dc += 1
+
+    stan["wpisy"][docelowy_key].append({
+        "numer": numer,
+        "osoba": osoba,
+        "user_id": member.id if member else None,
+    })
+    dodane += 1
+
+  zapisz_stan_odznak(stan)
+  await synchronizuj_embed_odznak(interaction.guild, stan)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "odznaka_import_pelny",
+      (
+          f"Zaimportowano `{dodane}` odznak pod `{len(sekcje_parsowane)}` rang"
+          f" (dopasowano na DC: `{dopasowani_dc}`)."
+      ),
+  )
+
+  info_dup = (
+      f"\n⚠️ Pominięto duplikaty numerów: **{pominiete_duplikaty}**"
+      if pominiete_duplikaty
+      else ""
+  )
+  await interaction.response.send_message(
+      f"✅ Zaimportowano **{dodane}** odznak w kolejności rang i widełek"
+      f" (**{len(sekcje_parsowane)}** sekcji), dopasowano na DC:"
+      f" **{dopasowani_dc}**.{info_dup}",
+      ephemeral=True,
+  )
+
+
+# --- KOMENDY TICKET TOOL (TYLKO ZARZĄD LSC) ---
+@bot.tree.command(
+    name="ticket_panel",
+    description="[Zarząd] Wyślij panel otwierania ticketów LSC",
+)
+async def ticket_panel_cmd(interaction: discord.Interaction):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może wysłać panel ticketów.", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Komenda działa na kanale tekstowym lub w wątku.", ephemeral=True
+    )
+    return
+
+  embed = zbuduj_embed_panelu_ticketow(interaction.guild)
+  await interaction.channel.send(embed=embed, view=PanelTworzeniaTicketowView())
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "ticket_panel",
+      f"Wysłano panel ticketów na {interaction.channel.mention}",
+  )
+  await interaction.response.send_message(
+      "✅ Wysłano panel ticketów.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="add", description="[Zarząd] Dodaj użytkownika do obecnego ticketu"
+)
+@app_commands.describe(osoba="Użytkownik do dodania")
+async def ticket_add_cmd(
+    interaction: discord.Interaction, osoba: discord.Member
+):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień!", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    return
+  if isinstance(interaction.channel, discord.Thread):
+    await interaction.channel.add_user(osoba)
+  else:
+    await interaction.channel.set_permissions(
+        osoba,
+        view_channel=True,
+        send_messages=True,
+        read_message_history=True,
+        attach_files=True,
+    )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "add",
+      f"Dodano {osoba.mention} do {interaction.channel.mention}",
+  )
+  await interaction.response.send_message(
+      f"✅ Dodano {osoba.mention} do ticketu.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="remove", description="[Zarząd] Usuń użytkownika z obecnego ticketu"
+)
+@app_commands.describe(osoba="Użytkownik do usunięcia")
+async def ticket_remove_cmd(
+    interaction: discord.Interaction, osoba: discord.Member
+):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień!", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    return
+  if isinstance(interaction.channel, discord.Thread):
+    await interaction.channel.remove_user(osoba)
+  else:
+    await interaction.channel.set_permissions(osoba, overwrite=None)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "remove",
+      f"Usunięto {osoba.mention} z {interaction.channel.mention}",
+  )
+  await interaction.response.send_message(
+      f"🔒 Usunięto {osoba.mention} z ticketu.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="rename", description="[Zarząd] Zmień nazwę obecnego ticketu"
+)
+@app_commands.describe(nazwa="Nowa nazwa ticketu")
+async def ticket_rename_cmd(interaction: discord.Interaction, nazwa: str):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień!", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    return
+  czysta = normalizuj_nazwe_ticketu(nazwa)
+  if not czysta:
+    await interaction.response.send_message(
+        "❌ Podaj poprawną nazwę.", ephemeral=True
+    )
+    return
+  await interaction.channel.edit(name=czysta)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "rename",
+      f"Zmieniono nazwę kanału na `{czysta}`",
+  )
+  await interaction.response.send_message(
+      f"✅ Zmieniono nazwę ticketu na **`{czysta}`**.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="close", description="[Zarząd] Zamknij i usuń obecny ticket"
+)
+async def ticket_close_cmd(interaction: discord.Interaction):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień!", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    return
+  await interaction.response.send_message(
+      "⚠️ **Pierwsze potwierdzenie (1/2):** Czy chcesz zamknąć ten ticket?",
+      view=PierwszePotwierdzenieZamknieciaView(),
+      ephemeral=True,
+  )
+
+
+# ==============================================================================
+# 9. URUCHOMIENIE
+# ==============================================================================
+keep_alive()
+
+TOKEN = os.getenv("DISCORD_TOKEN")
+if not TOKEN:
+  print(
+      "❌ Błąd krytyczny: Nie znaleziono zmiennej środowiskowej DISCORD_TOKEN!"
+  )
+else:
+  bot.run(TOKEN)
