@@ -3319,13 +3319,13 @@ async def pochwaly_cmd(
 
 # --- KOMENDY ODZNAK ---
 @bot.tree.command(
-    name="+odznaka",
+    name="dodaj_odznaka",
     description="[Kadra LSC] Dodaj osobę od razu do odznaki, np. '180 James Carter'",
 )
 @app_commands.describe(
     wpis="Numer oraz imię i nazwisko, np. 180 James Carter",
 )
-async def plus_odznaka_cmd(interaction: discord.Interaction, wpis: str):
+async def dodaj_odznaka_cmd(interaction: discord.Interaction, wpis: str):
   if not czy_kadra_pmp(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
@@ -3383,7 +3383,7 @@ async def plus_odznaka_cmd(interaction: discord.Interaction, wpis: str):
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "+odznaka",
+      "dodaj_odznaka",
       f"`{log_linia}` | Ranga: `{tekst_rangi}`",
   )
   await interaction.response.send_message(
@@ -3394,13 +3394,13 @@ async def plus_odznaka_cmd(interaction: discord.Interaction, wpis: str):
 
 
 @bot.tree.command(
-    name="-odznaka",
+    name="usun_odznaka",
     description="[Kadra LSC] Usuń osobę z odznaki, np. wpisz '17 Martini Gusini'",
 )
 @app_commands.describe(
     wpis="Numer oraz opcjonalnie imię i nazwisko, np. 17 Martini Gusini",
 )
-async def minus_odznaka_cmd(interaction: discord.Interaction, wpis: str):
+async def usun_odznaka_cmd(interaction: discord.Interaction, wpis: str):
   if not czy_kadra_pmp(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
@@ -3453,7 +3453,7 @@ async def minus_odznaka_cmd(interaction: discord.Interaction, wpis: str):
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "-odznaka (oczekuje)",
+      "usun_odznaka (oczekuje)",
       f"`{log_linia}`",
   )
   await interaction.response.send_message(
