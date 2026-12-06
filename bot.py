@@ -38,11 +38,17 @@ intents.members = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# Role Zarządu LSC (tickety + przycisk "Cofnij minus")
+# Role Zarządu LSC (tickety + zatwierdzanie plusów od Inż. + "Cofnij minus")
 ROLE_ZARZADU = {
     1143211475637387407,  # Zarząd LSC
 }
 ROL_PING_ZARZAD_ID = 1143211475637387407
+
+# Role Inżynierów (ich /plus i /plusy wymagają zatwierdzenia przez Zarząd)
+ROLE_INZYNIER = {
+    1300900654323339295,
+    1386424398759723019,
+}
 
 # Role nadawane przyciskiem "Nadaj job" na Ticket Raport
 ROLE_JOB_RAPORT: list[int] = [
@@ -58,10 +64,7 @@ KANAL_PLUSY_MINUSY_POCHWALY_ID = 1578914399874449540
 KANAL_LOGI_KOMEND_ID = 1574058576064815256
 
 # Role uprawnione do komend /plus, /plusy, /minus, /minusy, /pochwala, /pochwaly
-ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | {
-    1300900654323339295,
-    1386424398759723019,
-}
+ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
 BANNER_TICKETY_URL: str | None = None
@@ -126,6 +129,15 @@ def czy_zarzad(user: discord.abc.User | discord.Member) -> bool:
   )
 
 
+def czy_tylko_inzynier(user: discord.abc.User | discord.Member) -> bool:
+  """Zwraca True, jeśli użytkownik ma rolę Inż., ale NIE ma rangi Zarządu."""
+  if not isinstance(user, discord.Member):
+    return False
+  if czy_zarzad(user):
+    return False
+  return not {role.id for role in user.roles}.isdisjoint(ROLE_INZYNIER)
+
+
 def czy_kadra_pmp(user: discord.abc.User | discord.Member) -> bool:
   if not isinstance(user, discord.Member):
     return False
@@ -133,6 +145,15 @@ def czy_kadra_pmp(user: discord.abc.User | discord.Member) -> bool:
       not {role.id for role in user.roles}.isdisjoint(ROLE_PLUSY_MINUSY_POCHWALY)
       or user.guild_permissions.administrator
   )
+
+
+def sprawdz_obecny_poziom_plusa(pracownik: discord.Member) -> int:
+  user_role_ids = {r.id for r in pracownik.roles}
+  obecny = 0
+  for poziom, role_id in ROLE_PLUSOW:
+    if role_id in user_role_ids and poziom > obecny:
+      obecny = poziom
+  return obecny
 
 
 def wyodrebnij_wielu_czlonkow(
@@ -224,10 +245,7 @@ async def nadaj_kolejny_plus_pracownikowi(
     nadajacy: discord.Member,
 ) -> tuple[bool, int, str]:
   user_role_ids = {r.id for r in pracownik.roles}
-  obecny_poziom = 0
-  for poziom, role_id in ROLE_PLUSOW:
-    if role_id in user_role_ids and poziom > obecny_poziom:
-      obecny_poziom = poziom
+  obecny_poziom = sprawdz_obecny_poziom_plusa(pracownik)
 
   if obecny_poziom >= 20:
     return False, 20, "Limit 20/20 plusów osiągnięty"
@@ -477,8 +495,174 @@ async def nadaj_kolejna_pochwale_pracownikowi(
 
 
 # ==============================================================================
-# 4. PRZYCISK "COFNIJ MINUS" POD MINUSAMI (TYLKO ZARZĄD LSC)
+# 4. PRZYCISKI POD PLUSAMI OD INŻ. ORAZ POD MINUSAMI (TYLKO ZARZĄD LSC)
 # ==============================================================================
+class PotwierdzPlusInzView(discord.ui.View):
+
+  def __init__(self, target_ids: list[int] | None = None):
+    super().__init__(timeout=None)
+    self.target_ids = target_ids or []
+
+  def _wyciagnij_target_ids(self, message: discord.Message | None) -> list[int]:
+    if self.target_ids:
+      return self.target_ids
+    if not message or not message.embeds:
+      return []
+    opis = message.embeds[0].description or ""
+    # Bierzemy tylko sekcję pracowników (przed sekcją "DODATKOWE INFORMACJE")
+    sekcja_pracownikow = opis.split("📋 **DODATKOWE INFORMACJE**")[0]
+    ids: list[int] = []
+    for raw_id in re.findall(r"<@!?(\d{15,22})>", sekcja_pracownikow):
+      uid = int(raw_id)
+      if uid not in ids:
+        ids.append(uid)
+    return ids
+
+  @discord.ui.button(
+      label="Zatwierdź plusa",
+      style=discord.ButtonStyle.success,
+      custom_id="lsc_potwierdz_plus_inz_btn",
+      emoji="✅",
+  )
+  async def zatwierdz_plus_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_zarzad(interaction.user):
+      await interaction.response.send_message(
+          "❌ Tylko **Zarząd LSC** może zatwierdzać plusy wypisane przez Inż.",
+          ephemeral=True,
+      )
+      return
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+      return
+
+    ids = self._wyciagnij_target_ids(interaction.message)
+    if not ids:
+      await interaction.response.send_message(
+          "❌ Nie znaleziono pracowników w tej wiadomości.", ephemeral=True
+      )
+      return
+
+    wyniki: list[str] = []
+    for uid in ids:
+      member = interaction.guild.get_member(uid)
+      if not member:
+        try:
+          member = await interaction.guild.fetch_member(uid)
+        except discord.NotFound:
+          member = None
+      if not member:
+        wyniki.append(f"• ID `{uid}` — brak na serwerze")
+        continue
+
+      ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
+          interaction.guild, member, interaction.user
+      )
+      if ok:
+        wyniki.append(f"⭐ · {member.mention} — nowy stan: `{stan}/20`")
+      else:
+        wyniki.append(f"⚠️ · {member.mention} — {status} (`{stan}/20`)")
+
+    for child in self.children:
+      if isinstance(child, discord.ui.Button):
+        child.disabled = True
+    button.label = f"Zatwierdzono ({interaction.user.display_name[:16]})"
+
+    if interaction.message and interaction.message.embeds:
+      embed = interaction.message.embeds[0].copy()
+      embed.color = KOLOR_LSC_ZIELONY
+      if embed.title:
+        embed.title = embed.title.replace(" (DO ZATWIERDZENIA)", "")
+      opis = embed.description or ""
+      opis = opis.replace(
+          "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n", ""
+      )
+      status_blok = (
+          f"✅ · **Zatwierdził:** {interaction.user.mention}\n"
+          + "\n".join(wyniki)
+      )
+      if "━━━━━━━━━━━━━━━━━━━━\n\u200b" in opis:
+        opis = opis.replace(
+            "\n━━━━━━━━━━━━━━━━━━━━\n\u200b",
+            f"\n{status_blok}\n━━━━━━━━━━━━━━━━━━━━\n\u200b",
+        )
+      else:
+        opis = f"{opis}\n{status_blok}"
+      embed.description = opis
+      await interaction.message.edit(embed=embed, view=self)
+    elif interaction.message:
+      await interaction.message.edit(view=self)
+
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "zatwierdz_plus_inz",
+        "Zatwierdzono plusa od Inż.: " + "; ".join(wyniki),
+    )
+    await interaction.response.send_message(
+        "✅ Zatwierdzono plusy:\n" + "\n".join(wyniki),
+        ephemeral=True,
+    )
+
+  @discord.ui.button(
+      label="Odrzuć",
+      style=discord.ButtonStyle.danger,
+      custom_id="lsc_odrzuc_plus_inz_btn",
+      emoji="✖️",
+  )
+  async def odrzuc_plus_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_zarzad(interaction.user):
+      await interaction.response.send_message(
+          "❌ Tylko **Zarząd LSC** może odrzucać plusy wypisane przez Inż.",
+          ephemeral=True,
+      )
+      return
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+      return
+
+    for child in self.children:
+      if isinstance(child, discord.ui.Button):
+        child.disabled = True
+    button.label = f"Odrzucono ({interaction.user.display_name[:16]})"
+
+    if interaction.message and interaction.message.embeds:
+      embed = interaction.message.embeds[0].copy()
+      embed.color = KOLOR_LSC_CZERWONY
+      if embed.title:
+        embed.title = embed.title.replace(
+            " (DO ZATWIERDZENIA)", " (ODRZUCONO)"
+        )
+      opis = embed.description or ""
+      opis = opis.replace(
+          "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n", ""
+      )
+      status_blok = f"❌ · **Odrzucił:** {interaction.user.mention}"
+      if "━━━━━━━━━━━━━━━━━━━━\n\u200b" in opis:
+        opis = opis.replace(
+            "\n━━━━━━━━━━━━━━━━━━━━\n\u200b",
+            f"\n{status_blok}\n━━━━━━━━━━━━━━━━━━━━\n\u200b",
+        )
+      else:
+        opis = f"{opis}\n{status_blok}"
+      embed.description = opis
+      await interaction.message.edit(embed=embed, view=self)
+    elif interaction.message:
+      await interaction.message.edit(view=self)
+
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "odrzuc_plus_inz",
+        "Odrzucono wniosek o plusa od Inż.",
+    )
+    await interaction.response.send_message(
+        "❌ Odrzucono wniosek o plusa (role nie zostały nadane).",
+        ephemeral=True,
+    )
+
+
 class CofnijMinusView(discord.ui.View):
 
   def __init__(self, target_ids: list[int] | None = None):
@@ -1424,6 +1608,7 @@ async def on_ready():
   bot.add_view(PanelAkcjiTicketuView())
   bot.add_view(PanelRaportuTicketuView())
   bot.add_view(CofnijMinusView())
+  bot.add_view(PotwierdzPlusInzView())
 
   print(f"Zalogowano jako {bot.user} (LSC Kadra & Tickety)")
   try:
@@ -1442,7 +1627,7 @@ async def on_ready():
 # ==============================================================================
 @bot.tree.command(
     name="plus",
-    description="[Kadra LSC] Nadaj +1 plusa (zdejmuje poprzednią rolę plusa, limit 20/20)",
+    description="[Kadra LSC] Nadaj +1 plusa (dla Inż. wymaga zatwierdzenia Zarządu)",
 )
 @app_commands.describe(
     osoba="Pracownik, któremu nadajesz plusa",
@@ -1459,10 +1644,60 @@ async def plus_cmd(
   if not interaction.guild or not isinstance(interaction.user, discord.Member):
     return
 
+  powod_czysty = czysta_wartosc_kodu(powod)
+
+  # ŚCIEŻKA DLA INŻYNIERA: wymaga kliknięcia "Zatwierdź plusa" przez Zarząd
+  if czy_tylko_inzynier(interaction.user):
+    obecny_stan = sprawdz_obecny_poziom_plusa(osoba)
+    if obecny_stan >= 20:
+      await interaction.response.send_message(
+          f"⚠️ Nie wysłano wniosku dla {osoba.mention}: **Limit 20/20 plusów osiągnięty** (`20/20`).",
+          ephemeral=True,
+      )
+      return
+
+    opis = (
+        "👤 **INFORMACJE O PRACOWNIKU**\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🪪 · **Pracownik:** {osoba.mention}\n"
+        "➕ · **Wnioskowane Plusy:** `1`\n"
+        f"⭐ · **Aktualny Stan Plusów:** `{obecny_stan}/20` → `{obecny_stan + 1}/20`\n"
+        f"📝 · **Powód Nadania:** **{powod_czysty}**\n"
+        "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n\n"
+        "📋 **DODATKOWE INFORMACJE**\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🔧 · **Wypisał (Inż.):** {interaction.user.mention}"
+    )
+    embed = discord.Embed(
+        title="🔧 LSC 🔧 | OsloRP × PLUSY (DO ZATWIERDZENIA)",
+        description=opis,
+        color=KOLOR_LSC_ZLOTO,
+        timestamp=datetime.now(),
+    )
+    embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+    await wyslij_do_kanalu_pmp(
+        interaction.guild,
+        content=None,
+        embed=embed,
+        view=PotwierdzPlusInzView([osoba.id]),
+    )
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "plus (oczekuje na Zarząd)",
+        f"Osoba: {osoba.mention} | Aktualny stan: `{obecny_stan}/20` | Powód: `{powod_czysty}`",
+    )
+    await interaction.response.send_message(
+        f"⏳ Wysłano propozycję +1 plusa dla {osoba.mention} — **czeka na potwierdzenie Zarządu**.",
+        ephemeral=True,
+    )
+    return
+
+  # ŚCIEŻKA DLA ZARZĄDU: nadaje od razu
   ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
       interaction.guild, osoba, interaction.user
   )
-  powod_czysty = czysta_wartosc_kodu(powod)
 
   if not ok:
     await interaction.response.send_message(
@@ -1505,7 +1740,7 @@ async def plus_cmd(
 
 @bot.tree.command(
     name="plusy",
-    description="[Kadra LSC] Nadaj +1 plusa wielu osobom naraz (limit 20/20)",
+    description="[Kadra LSC] Nadaj +1 plusa wielu osobom naraz (dla Inż. wymaga Zarządu)",
 )
 @app_commands.describe(
     osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
@@ -1531,8 +1766,75 @@ async def plusy_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
+
+  # ŚCIEŻKA DLA INŻYNIERA: wymaga kliknięcia "Zatwierdź plusa" przez Zarząd
+  if czy_tylko_inzynier(interaction.user):
+    kandydaci: list[str] = []
+    kandydaci_id: list[int] = []
+    pominieti: list[str] = []
+
+    for m in members:
+      obecny_stan = sprawdz_obecny_poziom_plusa(m)
+      if obecny_stan >= 20:
+        pominieti.append(f"• {m.mention} (Limit 20/20 plusów osiągnięty)")
+      else:
+        kandydaci_id.append(m.id)
+        kandydaci.append(
+            f"⭐ · {m.mention} — stan: `{obecny_stan}/20` → `{obecny_stan + 1}/20`"
+        )
+
+    if not kandydaci:
+      await interaction.response.send_message(
+          "⚠️ Nikomu nie wysłano wniosku o plusa:\n" + "\n".join(pominieti),
+          ephemeral=True,
+      )
+      return
+
+    opis = (
+        "👥 **INFORMACJE O PRACOWNIKACH**\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "➕ · **Wnioskowane Plusy:** `1` / osoba\n"
+        f"📝 · **Powód Nadania:** **{powod_czysty}**\n"
+        "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n\n"
+        + "\n".join(kandydaci)
+        + "\n\n"
+        "📋 **DODATKOWE INFORMACJE**\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🔧 · **Wypisał (Inż.):** {interaction.user.mention}"
+    )
+    embed = discord.Embed(
+        title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE (DO ZATWIERDZENIA)",
+        description=opis,
+        color=KOLOR_LSC_ZLOTO,
+        timestamp=datetime.now(),
+    )
+    embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+    await wyslij_do_kanalu_pmp(
+        interaction.guild,
+        content=None,
+        embed=embed,
+        view=PotwierdzPlusInzView(kandydaci_id),
+    )
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "plusy (oczekuje na Zarząd)",
+        f"Wniosek dla {len(kandydaci)} os. | Powód: `{powod_czysty}`",
+    )
+
+    info_dod = (
+        "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
+    )
+    await interaction.response.send_message(
+        f"⏳ Wysłano wniosek o plusy dla **{len(kandydaci)}** osób — **czeka na potwierdzenie Zarządu**.{info_dod}",
+        ephemeral=True,
+    )
+    return
+
+  # ŚCIEŻKA DLA ZARZĄDU: nadaje od razu
   przyznani: list[str] = []
-  pominieti: list[str] = []
+  pominieti_zarzad: list[str] = []
 
   for m in members:
     ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
@@ -1541,11 +1843,11 @@ async def plusy_cmd(
     if ok:
       przyznani.append(f"⭐ · {m.mention} — stan: `{stan}/20`")
     else:
-      pominieti.append(f"• {m.mention} ({status} — `{stan}/20`)")
+      pominieti_zarzad.append(f"• {m.mention} ({status} — `{stan}/20`)")
 
   if not przyznani:
     await interaction.response.send_message(
-        "⚠️ Nikomu nie przyznano plusa:\n" + "\n".join(pominieti),
+        "⚠️ Nikomu nie przyznano plusa:\n" + "\n".join(pominieti_zarzad),
         ephemeral=True,
     )
     return
@@ -1578,7 +1880,9 @@ async def plusy_cmd(
   )
 
   info_dod = (
-      "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
+      "\n⚠️ Pominięto:\n" + "\n".join(pominieti_zarzad)
+      if pominieti_zarzad
+      else ""
   )
   await interaction.response.send_message(
       f"✅ Wysłano plusy dla **{len(przyznani)}** osób.{info_dod}",
