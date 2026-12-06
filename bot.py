@@ -1,6 +1,8 @@
 import asyncio
 from datetime import datetime
+import json
 import os
+from pathlib import Path
 import re
 from threading import Thread
 import discord
@@ -16,7 +18,7 @@ app = Flask("")
 
 @app.route("/")
 def home():
-  return "LSC Kadra & Tickety Bot działa 24/7!"
+  return "LSC Kadra, Tickety & Odznaki Bot działa 24/7!"
 
 
 def run_flask():
@@ -62,11 +64,26 @@ KATEGORIA_TICKETY_ID = 1104250599878430790
 # Kanały docelowe LSC
 KANAL_PLUSY_MINUSY_POCHWALY_ID = 1578914399874449540
 KANAL_LOGI_KOMEND_ID = 1574058576064815256
+KANAL_ODZNAKI_ID = 1579129256435523594
+
+# Plik zapisu listy odznak
+PLIK_STANU_ODZNAK = Path("stan_odznak.json")
+
+# Sekcje listy odznak (klucz, nazwa wyświetlana w embedzie)
+SEKCJE_ODZNAK: list[tuple[str, str]] = [
+    ("szef", "✦ Szef Mechanika"),
+    ("zastepca", "✦ Zastępca Szefa Mechanika"),
+    ("kierownik", "✦ Kierownik"),
+    ("trial_inz", "✦ Trial Inżynier"),
+    ("fachowiec", "✦ Fachowiec"),
+    ("mechanik", "✦ Mechanik"),
+    ("mlodszy_mech", "✦ Młodszy Mechanik"),
+]
 
 # Czas po którym znika ghost ping (w sekundach)
 CZAS_GHOST_PING_SEKUND = 3
 
-# Role uprawnione do komend /plus, /plusy, /minus, /minusy, /pochwala, /pochwaly
+# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala, /odznaka_*)
 ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
@@ -1757,7 +1774,118 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
 
 
 # ==============================================================================
-# 6. URUCHAMIANIE BOTA I REJESTRACJA PERSISTENT VIEWS
+# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK
+# ==============================================================================
+def wczytaj_stan_odznak() -> dict:
+  if PLIK_STANU_ODZNAK.exists():
+    try:
+      return json.loads(PLIK_STANU_ODZNAK.read_text(encoding="utf-8"))
+    except Exception:
+      pass
+  return {
+      "channel_id": KANAL_ODZNAKI_ID,
+      "message_id": None,
+      "sekcje": {key: [] for key, _ in SEKCJE_ODZNAK},
+  }
+
+
+def zapisz_stan_odznak(stan: dict) -> None:
+  PLIK_STANU_ODZNAK.write_text(
+      json.dumps(stan, ensure_ascii=False, indent=2), encoding="utf-8"
+  )
+
+
+def _klucz_numeryczny(wpis: dict) -> tuple[int, str]:
+  try:
+    num = int(re.sub(r"\D", "", str(wpis.get("numer", "999999"))) or "999999")
+  except ValueError:
+    num = 999999
+  return (num, str(wpis.get("numer", "")))
+
+
+def zbuduj_embed_listy_odznak(stan: dict) -> discord.Embed:
+  linie: list[str] = []
+  sekcje_dane: dict[str, list[dict]] = stan.get("sekcje", {})
+
+  for key, etykieta in SEKCJE_ODZNAK:
+    linie.append(f"**{etykieta}**")
+    wpisy = sorted(sekcje_dane.get(key, []), key=_klucz_numeryczny)
+    if not wpisy:
+      linie.append("*Brak przypisanych odznak*")
+    else:
+      for item in wpisy:
+        linie.append(f"[{item['numer']}] - {item['osoba']}")
+    linie.append("")
+
+  opis = "\n".join(linie).strip()
+  if len(opis) > 3900:
+    opis = opis[:3895] + "\n..."
+
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × ODZNAKI",
+      description=opis,
+      color=KOLOR_LSC_NIEBIESKI,
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Lista Odznak")
+  wymus_max_szerokosc_embeda(embed)
+  return embed
+
+
+async def synchronizuj_embed_odznak(
+    guild: discord.Guild, stan: dict
+) -> discord.Message | None:
+  channel_id = stan.get("channel_id") or KANAL_ODZNAKI_ID
+  ch = guild.get_channel(channel_id)
+  if not isinstance(ch, discord.TextChannel):
+    return None
+
+  embed = zbuduj_embed_listy_odznak(stan)
+  msg_id = stan.get("message_id")
+
+  if msg_id:
+    try:
+      msg = await ch.fetch_message(int(msg_id))
+      await msg.edit(embed=embed)
+      return msg
+    except discord.NotFound:
+      pass
+
+  nowa_msg = await ch.send(embed=embed)
+  stan["message_id"] = nowa_msg.id
+  zapisz_stan_odznak(stan)
+  return nowa_msg
+
+
+async def wyslij_wpis_zmiany_odznaki(
+    guild: discord.Guild,
+    stan: dict,
+    wywolujacy: discord.Member,
+    tekst_zmiany: str,
+) -> None:
+  channel_id = stan.get("channel_id") or KANAL_ODZNAKI_ID
+  ch = guild.get_channel(channel_id)
+  if isinstance(ch, discord.TextChannel):
+    await ch.send(
+        content=f"{wywolujacy.mention}\n{tekst_zmiany}",
+        allowed_mentions=discord.AllowedMentions(
+            users=False, roles=False, everyone=False
+        ),
+    )
+
+
+def _znajdz_wpis_po_numerze(
+    sekcje_dane: dict[str, list[dict]], numer: str
+) -> tuple[str | None, int | None, dict | None]:
+  cel = numer.strip()
+  for sec_key, wpisy in sekcje_dane.items():
+    for idx, item in enumerate(wpisy):
+      if str(item.get("numer", "")).strip() == cel:
+        return sec_key, idx, item
+  return None, None, None
+
+
+# ==============================================================================
+# 7. URUCHAMIANIE BOTA I REJESTRACJA PERSISTENT VIEWS
 # ==============================================================================
 @bot.event
 async def on_ready():
@@ -1767,7 +1895,7 @@ async def on_ready():
   bot.add_view(CofnijMinusView())
   bot.add_view(PotwierdzPlusInzView())
 
-  print(f"Zalogowano jako {bot.user} (LSC Kadra & Tickety)")
+  print(f"Zalogowano jako {bot.user} (LSC Kadra, Tickety & Odznaki)")
   try:
     for guild in bot.guilds:
       bot.tree.clear_commands(guild=guild)
@@ -1780,7 +1908,7 @@ async def on_ready():
 
 
 # ==============================================================================
-# 7. KOMENDY: PLUSY, MINUSY, POCHWAŁY + TICKETY
+# 8. KOMENDY: PLUSY, MINUSY, POCHWAŁY + TICKETY + ODZNAKI
 # ==============================================================================
 @bot.tree.command(
     name="plus",
@@ -2442,6 +2570,298 @@ async def pochwaly_cmd(
   )
 
 
+# --- KOMENDY ODZNAK ---
+@bot.tree.command(
+    name="odznaka_dodaj",
+    description="[Kadra LSC] Dodaj odznakę i osobę do listy odznak",
+)
+@app_commands.describe(
+    numer="Numer odznaki, np. 184",
+    osoba="Imię i nazwisko, np. Mateo deluca",
+    sekcja="Klucz sekcji (np. mechanik, mlodszy_mech, fachowiec)",
+)
+async def odznaka_dodaj_cmd(
+    interaction: discord.Interaction,
+    numer: str,
+    osoba: str,
+    sekcja: str = "mechanik",
+):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  numer_czysty = numer.strip()
+  osoba_czysty = osoba.strip()
+  sekcja_czysty = sekcja.strip()
+
+  if sekcja_czysty not in dict(SEKCJE_ODZNAK):
+    dostepne = ", ".join(f"`{k}`" for k, _ in SEKCJE_ODZNAK)
+    await interaction.response.send_message(
+        f"❌ Nieznana sekcja `{sekcja_czysty}`. Dostępne: {dostepne}.",
+        ephemeral=True,
+    )
+    return
+
+  stan = wczytaj_stan_odznak()
+  sec_istniejace, _, _ = _znajdz_wpis_po_numerze(
+      stan["sekcje"], numer_czysty
+  )
+  if sec_istniejace:
+    await interaction.response.send_message(
+        f"⚠️ Odznaka `{numer_czysty}` jest już przypisana w sekcji"
+        f" `{sec_istniejace}`.",
+        ephemeral=True,
+    )
+    return
+
+  stan["sekcje"].setdefault(sekcja_czysty, []).append(
+      {"numer": numer_czysty, "osoba": osoba_czysty}
+  )
+  zapisz_stan_odznak(stan)
+  await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  log_linia = f"+ {numer_czysty} {osoba_czysty}"
+  await wyslij_wpis_zmiany_odznaki(
+      interaction.guild, stan, interaction.user, log_linia
+  )
+  await wyslij_log_komendy(
+      interaction.guild, interaction.user, "odznaka_dodaj", log_linia
+  )
+  await interaction.response.send_message(
+      f"✅ Dodano wpis: `{log_linia}`", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="odznaka_usun",
+    description="[Kadra LSC] Usuń odznakę z listy odznak",
+)
+@app_commands.describe(
+    numer="Numer odznaki do usunięcia, np. 156",
+)
+async def odznaka_usun_cmd(interaction: discord.Interaction, numer: str):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  numer_czysty = numer.strip()
+  stan = wczytaj_stan_odznak()
+  sec_key, idx, item = _znajdz_wpis_po_numerze(stan["sekcje"], numer_czysty)
+  if sec_key is None or idx is None or item is None:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono odznaki `{numer_czysty}` na liście.",
+        ephemeral=True,
+    )
+    return
+
+  usuniety = stan["sekcje"][sec_key].pop(idx)
+  zapisz_stan_odznak(stan)
+  await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  log_linia = f"- {usuniety['numer']} {usuniety['osoba']}"
+  await wyslij_wpis_zmiany_odznaki(
+      interaction.guild, stan, interaction.user, log_linia
+  )
+  await wyslij_log_komendy(
+      interaction.guild, interaction.user, "odznaka_usun", log_linia
+  )
+  await interaction.response.send_message(
+      f"✅ Usunięto wpis: `{log_linia}`", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="odznaka_zmien",
+    description="[Kadra LSC] Zmień numer odznaki, dane osobowe lub sekcję",
+)
+@app_commands.describe(
+    obecny_numer="Obecny numer odznaki, np. 184",
+    nowy_numer="Nowy numer przy awansie/degradzie (opcjonalnie), np. 97",
+    nowa_osoba="Nowe imię i nazwisko (opcjonalnie), np. Meti kontrolny",
+    nowa_sekcja="Nowa sekcja rangi (opcjonalnie)",
+)
+async def odznaka_zmien_cmd(
+    interaction: discord.Interaction,
+    obecny_numer: str,
+    nowy_numer: str | None = None,
+    nowa_osoba: str | None = None,
+    nowa_sekcja: str | None = None,
+):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  obecny_czysty = obecny_numer.strip()
+  stan = wczytaj_stan_odznak()
+  sec_key, idx, item = _znajdz_wpis_po_numerze(stan["sekcje"], obecny_czysty)
+  if sec_key is None or idx is None or item is None:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono odznaki `{obecny_czysty}` na liście.",
+        ephemeral=True,
+    )
+    return
+
+  if not nowy_numer and not nowa_osoba and not nowa_sekcja:
+    await interaction.response.send_message(
+        "❌ Podaj przynajmniej jedną zmianę: `nowy_numer`, `nowa_osoba` lub"
+        " `nowa_sekcja`.",
+        ephemeral=True,
+    )
+    return
+
+  docelowa_sekcja = (
+      nowa_sekcja.strip() if nowa_sekcja and nowa_sekcja.strip() else sec_key
+  )
+  if docelowa_sekcja not in dict(SEKCJE_ODZNAK):
+    dostepne = ", ".join(f"`{k}`" for k, _ in SEKCJE_ODZNAK)
+    await interaction.response.send_message(
+        f"❌ Nieznana sekcja `{docelowa_sekcja}`. Dostępne: {dostepne}.",
+        ephemeral=True,
+    )
+    return
+
+  stary_numer = str(item["numer"])
+  stara_osoba = str(item["osoba"])
+  wynik_numer = (
+      nowy_numer.strip() if nowy_numer and nowy_numer.strip() else stary_numer
+  )
+  wynik_osoba = (
+      nowa_osoba.strip() if nowa_osoba and nowa_osoba.strip() else stara_osoba
+  )
+
+  if wynik_numer != stary_numer:
+    zajete_sec, _, _ = _znajdz_wpis_po_numerze(stan["sekcje"], wynik_numer)
+    if zajete_sec:
+      await interaction.response.send_message(
+          f"⚠️ Numer `{wynik_numer}` jest już zajęty na liście.", ephemeral=True
+      )
+      return
+
+  stan["sekcje"][sec_key].pop(idx)
+  stan["sekcje"].setdefault(docelowa_sekcja, []).append(
+      {"numer": wynik_numer, "osoba": wynik_osoba}
+  )
+  zapisz_stan_odznak(stan)
+  await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  if wynik_numer != stary_numer and wynik_osoba == stara_osoba:
+    log_linia = f"{stary_numer} na {wynik_numer} ({wynik_osoba})"
+  elif wynik_numer == stary_numer and wynik_osoba != stara_osoba:
+    log_linia = f"{wynik_numer} {wynik_osoba}"
+  else:
+    log_linia = f"{stary_numer} na {wynik_numer} — {wynik_osoba}"
+
+  await wyslij_wpis_zmiany_odznaki(
+      interaction.guild, stan, interaction.user, log_linia
+  )
+  await wyslij_log_komendy(
+      interaction.guild, interaction.user, "odznaka_zmien", log_linia
+  )
+  await interaction.response.send_message(
+      f"✅ Zaktualizowano odznakę: `{log_linia}`", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="odznaka_import",
+    description="[Kadra LSC] Masowo dodaj listę odznak w formacie [numer] - Imię Nazwisko",
+)
+@app_commands.describe(
+    lista="Wklej linie w formacie: [184] - Mateo deluca",
+    sekcja="Klucz sekcji docelowej (np. mechanik, mlodszy_mech, fachowiec)",
+)
+async def odznaka_import_cmd(
+    interaction: discord.Interaction,
+    lista: str,
+    sekcja: str = "mechanik",
+):
+  if not czy_kadra_pmp(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  sekcja_czysty = sekcja.strip()
+  if sekcja_czysty not in dict(SEKCJE_ODZNAK):
+    dostepne = ", ".join(f"`{k}`" for k, _ in SEKCJE_ODZNAK)
+    await interaction.response.send_message(
+        f"❌ Nieznana sekcja `{sekcja_czysty}`. Dostępne: {dostepne}.",
+        ephemeral=True,
+    )
+    return
+
+  stan = wczytaj_stan_odznak()
+  dodane: list[str] = []
+  pominiete: list[str] = []
+
+  for linia in lista.splitlines():
+    linia_ok = linia.strip()
+    if not linia_ok:
+      continue
+    match = re.match(r"^\[?(\d+)\]?\s*[-–—]\s*(.+)$", linia_ok)
+    if not match:
+      pominiete.append(f"`{linia_ok}` (zły format)")
+      continue
+
+    numer = match.group(1).strip()
+    osoba = match.group(2).strip()
+    istniejace, _, _ = _znajdz_wpis_po_numerze(stan["sekcje"], numer)
+    if istniejace:
+      pominiete.append(f"`[{numer}] - {osoba}` (numer zajęty)")
+      continue
+
+    stan["sekcje"].setdefault(sekcja_czysty, []).append(
+        {"numer": numer, "osoba": osoba}
+    )
+    dodane.append(f"`[{numer}] - {osoba}`")
+
+  if not dodane:
+    await interaction.response.send_message(
+        "⚠️ Nie dodano żadnego wpisu."
+        + ("\nPominięto: " + ", ".join(pominiete) if pominiete else ""),
+        ephemeral=True,
+    )
+    return
+
+  zapisz_stan_odznak(stan)
+  await synchronizuj_embed_odznak(interaction.guild, stan)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "odznaka_import",
+      f"Zaimportowano {len(dodane)} odznak do sekcji `{sekcja_czysty}`.",
+  )
+
+  opis_odp = (
+      f"✅ Zaimportowano **{len(dodane)}** osób do sekcji `{sekcja_czysty}`."
+  )
+  if pominiete:
+    opis_odp += "\n⚠️ Pominięto: " + ", ".join(pominiete[:10])
+  await interaction.response.send_message(opis_odp[:1900], ephemeral=True)
+
+
 # --- KOMENDY TICKET TOOL (TYLKO ZARZĄD LSC) ---
 @bot.tree.command(
     name="ticket_panel",
@@ -2585,7 +3005,7 @@ async def ticket_close_cmd(interaction: discord.Interaction):
 
 
 # ==============================================================================
-# 8. URUCHOMIENIE
+# 9. URUCHOMIENIE
 # ==============================================================================
 keep_alive()
 
