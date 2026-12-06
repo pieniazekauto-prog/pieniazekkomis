@@ -66,7 +66,7 @@ KANAL_PLUSY_MINUSY_POCHWALY_ID = 1578914399874449540
 KANAL_LOGI_KOMEND_ID = 1574058576064815256
 KANAL_ODZNAKI_ID = 1579129256435523594
 
-# Plik zapisu listy odznak
+# Plik zapisu listy odznak i oczekujących zmian
 PLIK_STANU_ODZNAK = Path("stan_odznak.json")
 
 # Sekcje listy odznak (klucz, nazwa wyświetlana w embedzie)
@@ -89,7 +89,7 @@ ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
 BANNER_TICKETY_URL: str | None = None
 
-# Szeroka linia + niewidoczny rozpychacz wymuszający stałą maksymalną szerokość embeda (max size)
+# Szeroka linia + niewidoczny rozpychacz wymuszający stałą maksymalną szerokość embeda
 LINIA_SZEROKA = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 MAX_SZEROKOSC_SPACER = "\u2800" * 48
 
@@ -163,7 +163,6 @@ def czy_zarzad(user: discord.abc.User | discord.Member) -> bool:
 
 
 def czy_tylko_inzynier(user: discord.abc.User | discord.Member) -> bool:
-  """Zwraca True, jeśli użytkownik ma rolę Inż., ale NIE ma rangi Zarządu."""
   if not isinstance(user, discord.Member):
     return False
   if czy_zarzad(user):
@@ -190,7 +189,6 @@ def sprawdz_obecny_poziom_plusa(pracownik: discord.Member) -> int:
 
 
 def format_ping_i_nick(member: discord.Member) -> str:
-  """Zwraca ping użytkownika oraz obok jego czytelny nick: @Ping (**Nick**)."""
   czysty_nick = (
       member.display_name.replace("`", "'").replace("*", "").strip()
   )
@@ -198,12 +196,10 @@ def format_ping_i_nick(member: discord.Member) -> str:
 
 
 def format_tylko_ping(member: discord.Member) -> str:
-  """Zwraca sam ping użytkownika bez dopisku nicku obok."""
   return member.mention
 
 
 def format_tylko_nick(member: discord.Member) -> str:
-  """Zwraca sam pogrubiony nick użytkownika (bez pinga)."""
   czysty_nick = (
       member.display_name.replace("`", "'").replace("*", "").strip()
   )
@@ -211,7 +207,6 @@ def format_tylko_nick(member: discord.Member) -> str:
 
 
 def zbuduj_pingi_pracownikow(members: list[discord.Member]) -> str | None:
-  """Tworzy linię pingów do ghost pingu (bez duplikatów)."""
   pingi: list[str] = []
   for m in members:
     wzmianka = m.mention
@@ -223,7 +218,6 @@ def zbuduj_pingi_pracownikow(members: list[discord.Member]) -> str | None:
 def wyodrebnij_wielu_czlonkow(
     tekst: str, guild: discord.Guild | None
 ) -> list[discord.Member]:
-  """Wyciąga wielu członków serwera z ciągu zawierającego @ping lub surowe ID."""
   if not guild or not tekst:
     return []
   ids = re.findall(r"(?:<@!?)?(\d{15,22})>?", tekst)
@@ -878,7 +872,6 @@ async def znajdz_autora_ticketu(
 ) -> discord.Member | None:
   guild = channel.guild
 
-  # 1. Priorytet: zapisane ID autora w temacie kanału (niezmienne po edycji wiadomości)
   if isinstance(channel, discord.TextChannel) and channel.topic:
     uid = _wyciagnij_id_z_tekstu(channel.topic)
     if uid:
@@ -891,7 +884,6 @@ async def znajdz_autora_ticketu(
       if member and not member.bot:
         return member
 
-  # 2. Priorytet: zapisane ID autora w stopce lub treści wiadomości panelu
   if message:
     zrodla_panelu = [message.content or ""]
     for emb in message.embeds:
@@ -911,7 +903,6 @@ async def znajdz_autora_ticketu(
         if member and not member.bot:
           return member
 
-  # 3. Właściciel wątku lub uprawnienia kanału
   if isinstance(channel, discord.Thread) and channel.owner:
     if isinstance(channel.owner, discord.Member) and not channel.owner.bot:
       return channel.owner
@@ -922,7 +913,6 @@ async def znajdz_autora_ticketu(
         if overwrite.view_channel and not czy_zarzad(target):
           return target
 
-  # 4. Fallback: pierwsze wiadomości na kanale
   try:
     async for hist_msg in channel.history(limit=5, oldest_first=True):
       if hist_msg.content:
@@ -1181,7 +1171,6 @@ class RaportDaneIcModal(
     )
 
 
-# --- PODWÓJNE POTWIERDZENIE + ANULOWANIE W TRAKCIE ODLICZANIA ---
 class OdliczanieZamknieciaView(discord.ui.View):
 
   def __init__(self, channel_id: int):
@@ -1371,7 +1360,6 @@ class PierwszePotwierdzenieZamknieciaView(discord.ui.View):
 
 
 class PanelRaportuTicketuView(discord.ui.View):
-  """Na raporcie dostępne są Przejmij (Claim), Nadaj job oraz Nazwa."""
 
   def __init__(self):
     super().__init__(timeout=None)
@@ -1447,7 +1435,6 @@ class PanelRaportuTicketuView(discord.ui.View):
 
 
 class PanelAkcjiTicketuView(discord.ui.View):
-  """Panel dla skargi oraz kontaktu z Zarządem: Claim, Dodaj, Usuń, Nazwa, Zamknij."""
 
   def __init__(self):
     super().__init__(timeout=None)
@@ -1774,18 +1761,24 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
 
 
 # ==============================================================================
-# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK
+# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK Z POTWIERDZENIEM ZMIANY W GRZE
 # ==============================================================================
 def wczytaj_stan_odznak() -> dict:
   if PLIK_STANU_ODZNAK.exists():
     try:
-      return json.loads(PLIK_STANU_ODZNAK.read_text(encoding="utf-8"))
+      dane = json.loads(PLIK_STANU_ODZNAK.read_text(encoding="utf-8"))
+      dane.setdefault("channel_id", KANAL_ODZNAKI_ID)
+      dane.setdefault("message_id", None)
+      dane.setdefault("sekcje", {key: [] for key, _ in SEKCJE_ODZNAK})
+      dane.setdefault("oczekujace", {})
+      return dane
     except Exception:
       pass
   return {
       "channel_id": KANAL_ODZNAKI_ID,
       "message_id": None,
       "sekcje": {key: [] for key, _ in SEKCJE_ODZNAK},
+      "oczekujace": {},
   }
 
 
@@ -1856,23 +1849,6 @@ async def synchronizuj_embed_odznak(
   return nowa_msg
 
 
-async def wyslij_wpis_zmiany_odznaki(
-    guild: discord.Guild,
-    stan: dict,
-    wywolujacy: discord.Member,
-    tekst_zmiany: str,
-) -> None:
-  channel_id = stan.get("channel_id") or KANAL_ODZNAKI_ID
-  ch = guild.get_channel(channel_id)
-  if isinstance(ch, discord.TextChannel):
-    await ch.send(
-        content=f"{wywolujacy.mention}\n{tekst_zmiany}",
-        allowed_mentions=discord.AllowedMentions(
-            users=False, roles=False, everyone=False
-        ),
-    )
-
-
 def _znajdz_wpis_po_numerze(
     sekcje_dane: dict[str, list[dict]], numer: str
 ) -> tuple[str | None, int | None, dict | None]:
@@ -1882,6 +1858,199 @@ def _znajdz_wpis_po_numerze(
       if str(item.get("numer", "")).strip() == cel:
         return sec_key, idx, item
   return None, None, None
+
+
+class PotwierdzZmianeOdznakiView(discord.ui.View):
+  """Przyciski pod tymczasowym komunikatem na kanale #odznaki."""
+
+  def __init__(self):
+    super().__init__(timeout=None)
+
+  @discord.ui.button(
+      label="Potwierdź zmianę w grze",
+      style=discord.ButtonStyle.success,
+      custom_id="lsc_odznaka_potwierdz_gre_btn",
+      emoji="✅",
+  )
+  async def potwierdz_w_grze(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_kadra_pmp(interaction.user) or not isinstance(
+        interaction.user, discord.Member
+    ):
+      await interaction.response.send_message(
+          "❌ Tylko **Kadra LSC** może potwierdzić wykonanie zmiany w grze.",
+          ephemeral=True,
+      )
+      return
+    if not interaction.guild or not interaction.message:
+      return
+
+    stan = wczytaj_stan_odznak()
+    msg_key = str(interaction.message.id)
+    akcja = stan.get("oczekujace", {}).get(msg_key)
+
+    if not akcja:
+      await interaction.response.send_message(
+          "⚠️ Nie znaleziono danych tej operacji (mogła już zostać zatwierdzona"
+          " lub zresetowana).",
+          ephemeral=True,
+      )
+      try:
+        await interaction.message.delete()
+      except Exception:
+        pass
+      return
+
+    typ = akcja.get("typ")
+    komunikat_wynik = ""
+
+    if typ == "dodaj":
+      numer = str(akcja["numer"])
+      osoba = str(akcja["osoba"])
+      sekcja = str(akcja["sekcja"])
+      istnieje, _, _ = _znajdz_wpis_po_numerze(stan["sekcje"], numer)
+      if istnieje:
+        await interaction.response.send_message(
+            f"⚠️ Numer `{numer}` został w międzyczasie zajęty w sekcji"
+            f" `{istnieje}`.",
+            ephemeral=True,
+        )
+        return
+      stan["sekcje"].setdefault(sekcja, []).append(
+          {"numer": numer, "osoba": osoba}
+      )
+      komunikat_wynik = f"+ {numer} {osoba}"
+
+    elif typ == "usun":
+      numer = str(akcja["numer"])
+      sec_key, idx, item = _znajdz_wpis_po_numerze(stan["sekcje"], numer)
+      if sec_key is None or idx is None or item is None:
+        await interaction.response.send_message(
+            f"⚠️ Odznaka `{numer}` nie znajduje się już na liście.",
+            ephemeral=True,
+        )
+        stan["oczekujace"].pop(msg_key, None)
+        zapisz_stan_odznak(stan)
+        try:
+          await interaction.message.delete()
+        except Exception:
+          pass
+        return
+      usuniety = stan["sekcje"][sec_key].pop(idx)
+      komunikat_wynik = f"- {usuniety['numer']} {usuniety['osoba']}"
+
+    elif typ == "zmien":
+      obecny_numer = str(akcja["obecny_numer"])
+      nowy_numer = str(akcja["nowy_numer"])
+      nowa_osoba = str(akcja["nowa_osoba"])
+      docelowa_sekcja = str(akcja["docelowa_sekcja"])
+
+      sec_key, idx, _ = _znajdz_wpis_po_numerze(stan["sekcje"], obecny_numer)
+      if sec_key is None or idx is None:
+        await interaction.response.send_message(
+            f"⚠️ Nie znaleziono już odznaki `{obecny_numer}` na liście.",
+            ephemeral=True,
+        )
+        return
+
+      if nowy_numer != obecny_numer:
+        zajete, _, _ = _znajdz_wpis_po_numerze(stan["sekcje"], nowy_numer)
+        if zajete:
+          await interaction.response.send_message(
+              f"⚠️ Numer `{nowy_numer}` jest już zajęty na liście.",
+              ephemeral=True,
+          )
+          return
+
+      stan["sekcje"][sec_key].pop(idx)
+      stan["sekcje"].setdefault(docelowa_sekcja, []).append(
+          {"numer": nowy_numer, "osoba": nowa_osoba}
+      )
+      komunikat_wynik = str(akcja.get("log_linia", f"{obecny_numer} → {nowy_numer}"))
+
+    stan["oczekujace"].pop(msg_key, None)
+    zapisz_stan_odznak(stan)
+    await synchronizuj_embed_odznak(interaction.guild, stan)
+
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "odznaka_potwierdzona_w_grze",
+        f"Zaktualizowano embed odznak po zmianie w grze: `{komunikat_wynik}`",
+    )
+
+    await interaction.response.send_message(
+        f"✅ Zaktualizowano embed odznak (`{komunikat_wynik}`) i usunięto"
+        " powiadomienie z kanału.",
+        ephemeral=True,
+    )
+    try:
+      await interaction.message.delete()
+    except (discord.NotFound, discord.Forbidden):
+      pass
+
+  @discord.ui.button(
+      label="Anuluj",
+      style=discord.ButtonStyle.danger,
+      custom_id="lsc_odznaka_anuluj_gre_btn",
+      emoji="✖️",
+  )
+  async def anuluj_zmiane(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not czy_kadra_pmp(interaction.user) or not isinstance(
+        interaction.user, discord.Member
+    ):
+      await interaction.response.send_message(
+          "❌ Tylko **Kadra LSC** może anulować tę zmianę.",
+          ephemeral=True,
+      )
+      return
+    if not interaction.message:
+      return
+
+    stan = wczytaj_stan_odznak()
+    stan.get("oczekujace", {}).pop(str(interaction.message.id), None)
+    zapisz_stan_odznak(stan)
+
+    await interaction.response.send_message(
+        "🗑️ Anulowano oczekującą zmianę i usunięto wiadomość.",
+        ephemeral=True,
+    )
+    try:
+      await interaction.message.delete()
+    except (discord.NotFound, discord.Forbidden):
+      pass
+
+
+async def wyslij_oczekujaca_zmiane_odznaki(
+    guild: discord.Guild,
+    stan: dict,
+    wywolujacy: discord.Member,
+    tekst_zmiany: str,
+    akcja_payload: dict,
+) -> bool:
+  channel_id = stan.get("channel_id") or KANAL_ODZNAKI_ID
+  ch = guild.get_channel(channel_id)
+  if not isinstance(ch, discord.TextChannel):
+    return False
+
+  msg = await ch.send(
+      content=(
+          f"{wywolujacy.mention}\n"
+          f"**{tekst_zmiany}**\n"
+          "*⏳ Oczekuje na zmianę w grze — kliknij przycisk poniżej po"
+          " wykonaniu, aby zaktualizować embed i usunąć tę wiadomość.*"
+      ),
+      view=PotwierdzZmianeOdznakiView(),
+      allowed_mentions=discord.AllowedMentions(
+          users=False, roles=False, everyone=False
+      ),
+  )
+  stan.setdefault("oczekujace", {})[str(msg.id)] = akcja_payload
+  zapisz_stan_odznak(stan)
+  return True
 
 
 # ==============================================================================
@@ -1894,6 +2063,7 @@ async def on_ready():
   bot.add_view(PanelRaportuTicketuView())
   bot.add_view(CofnijMinusView())
   bot.add_view(PotwierdzPlusInzView())
+  bot.add_view(PotwierdzZmianeOdznakiView())
 
   print(f"Zalogowano jako {bot.user} (LSC Kadra, Tickety & Odznaki)")
   try:
@@ -2570,10 +2740,10 @@ async def pochwaly_cmd(
   )
 
 
-# --- KOMENDY ODZNAK ---
+# --- KOMENDY ODZNAK (WYSYŁAJĄ OCZEKUJĄCĄ ZMIANĘ -> POTWIERDZENIE W GRZE -> EDYCJA EMBEDA I USUNIĘCIE) ---
 @bot.tree.command(
     name="odznaka_dodaj",
-    description="[Kadra LSC] Dodaj odznakę i osobę do listy odznak",
+    description="[Kadra LSC] Zgłoś dodanie odznaki (po potwierdzeniu w grze zaktualizuje embed)",
 )
 @app_commands.describe(
     numer="Numer odznaki, np. 184",
@@ -2620,27 +2790,43 @@ async def odznaka_dodaj_cmd(
     )
     return
 
-  stan["sekcje"].setdefault(sekcja_czysty, []).append(
-      {"numer": numer_czysty, "osoba": osoba_czysty}
-  )
-  zapisz_stan_odznak(stan)
-  await synchronizuj_embed_odznak(interaction.guild, stan)
-
   log_linia = f"+ {numer_czysty} {osoba_czysty}"
-  await wyslij_wpis_zmiany_odznaki(
-      interaction.guild, stan, interaction.user, log_linia
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      interaction.user,
+      log_linia,
+      {
+          "typ": "dodaj",
+          "numer": numer_czysty,
+          "osoba": osoba_czysty,
+          "sekcja": sekcja_czysty,
+          "log_linia": log_linia,
+      },
   )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
   await wyslij_log_komendy(
-      interaction.guild, interaction.user, "odznaka_dodaj", log_linia
+      interaction.guild,
+      interaction.user,
+      "odznaka_dodaj (oczekuje)",
+      log_linia,
   )
   await interaction.response.send_message(
-      f"✅ Dodano wpis: `{log_linia}`", ephemeral=True
+      f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
+      " w grze**, gdy ustawisz ją na serwerze.",
+      ephemeral=True,
   )
 
 
 @bot.tree.command(
     name="odznaka_usun",
-    description="[Kadra LSC] Usuń odznakę z listy odznak",
+    description="[Kadra LSC] Zgłoś usunięcie odznaki (po potwierdzeniu w grze zaktualizuje embed)",
 )
 @app_commands.describe(
     numer="Numer odznaki do usunięcia, np. 156",
@@ -2658,33 +2844,50 @@ async def odznaka_usun_cmd(interaction: discord.Interaction, numer: str):
 
   numer_czysty = numer.strip()
   stan = wczytaj_stan_odznak()
-  sec_key, idx, item = _znajdz_wpis_po_numerze(stan["sekcje"], numer_czysty)
-  if sec_key is None or idx is None or item is None:
+  sec_key, _, item = _znajdz_wpis_po_numerze(stan["sekcje"], numer_czysty)
+  if sec_key is None or item is None:
     await interaction.response.send_message(
         f"❌ Nie znaleziono odznaki `{numer_czysty}` na liście.",
         ephemeral=True,
     )
     return
 
-  usuniety = stan["sekcje"][sec_key].pop(idx)
-  zapisz_stan_odznak(stan)
-  await synchronizuj_embed_odznak(interaction.guild, stan)
-
-  log_linia = f"- {usuniety['numer']} {usuniety['osoba']}"
-  await wyslij_wpis_zmiany_odznaki(
-      interaction.guild, stan, interaction.user, log_linia
+  log_linia = f"- {item['numer']} {item['osoba']}"
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      interaction.user,
+      log_linia,
+      {
+          "typ": "usun",
+          "numer": str(item["numer"]),
+          "osoba": str(item["osoba"]),
+          "log_linia": log_linia,
+      },
   )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
   await wyslij_log_komendy(
-      interaction.guild, interaction.user, "odznaka_usun", log_linia
+      interaction.guild,
+      interaction.user,
+      "odznaka_usun (oczekuje)",
+      log_linia,
   )
   await interaction.response.send_message(
-      f"✅ Usunięto wpis: `{log_linia}`", ephemeral=True
+      f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
+      " w grze**, gdy zdejmiesz odznakę na serwerze.",
+      ephemeral=True,
   )
 
 
 @bot.tree.command(
     name="odznaka_zmien",
-    description="[Kadra LSC] Zmień numer odznaki, dane osobowe lub sekcję",
+    description="[Kadra LSC] Zgłoś zmianę numeru odznaki, danych osobowych lub sekcji",
 )
 @app_commands.describe(
     obecny_numer="Obecny numer odznaki, np. 184",
@@ -2711,8 +2914,8 @@ async def odznaka_zmien_cmd(
 
   obecny_czysty = obecny_numer.strip()
   stan = wczytaj_stan_odznak()
-  sec_key, idx, item = _znajdz_wpis_po_numerze(stan["sekcje"], obecny_czysty)
-  if sec_key is None or idx is None or item is None:
+  sec_key, _, item = _znajdz_wpis_po_numerze(stan["sekcje"], obecny_czysty)
+  if sec_key is None or item is None:
     await interaction.response.send_message(
         f"❌ Nie znaleziono odznaki `{obecny_czysty}` na liście.",
         ephemeral=True,
@@ -2755,28 +2958,44 @@ async def odznaka_zmien_cmd(
       )
       return
 
-  stan["sekcje"][sec_key].pop(idx)
-  stan["sekcje"].setdefault(docelowa_sekcja, []).append(
-      {"numer": wynik_numer, "osoba": wynik_osoba}
-  )
-  zapisz_stan_odznak(stan)
-  await synchronizuj_embed_odznak(interaction.guild, stan)
-
   if wynik_numer != stary_numer and wynik_osoba == stara_osoba:
     log_linia = f"{stary_numer} na {wynik_numer} ({wynik_osoba})"
   elif wynik_numer == stary_numer and wynik_osoba != stara_osoba:
-    log_linia = f"{wynik_numer} {wynik_osoba}"
+    log_linia = f"{wynik_numer} na {wynik_osoba}"
   else:
     log_linia = f"{stary_numer} na {wynik_numer} — {wynik_osoba}"
 
-  await wyslij_wpis_zmiany_odznaki(
-      interaction.guild, stan, interaction.user, log_linia
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      interaction.user,
+      log_linia,
+      {
+          "typ": "zmien",
+          "obecny_numer": stary_numer,
+          "nowy_numer": wynik_numer,
+          "nowa_osoba": wynik_osoba,
+          "docelowa_sekcja": docelowa_sekcja,
+          "log_linia": log_linia,
+      },
   )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
   await wyslij_log_komendy(
-      interaction.guild, interaction.user, "odznaka_zmien", log_linia
+      interaction.guild,
+      interaction.user,
+      "odznaka_zmien (oczekuje)",
+      log_linia,
   )
   await interaction.response.send_message(
-      f"✅ Zaktualizowano odznakę: `{log_linia}`", ephemeral=True
+      f"⏳ Wysłano `{log_linia}` na kanał odznak — kliknij **Potwierdź zmianę"
+      " w grze**, gdy zaktualizujesz dane na serwerze.",
+      ephemeral=True,
   )
 
 
