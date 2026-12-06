@@ -63,11 +63,17 @@ KATEGORIA_TICKETY_ID = 1104250599878430790
 KANAL_PLUSY_MINUSY_POCHWALY_ID = 1578914399874449540
 KANAL_LOGI_KOMEND_ID = 1574058576064815256
 
+# Czas po którym znika ghost ping (w sekundach)
+CZAS_GHOST_PING_SEKUND = 3
+
 # Role uprawnione do komend /plus, /plusy, /minus, /minusy, /pochwala, /pochwaly
 ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
 BANNER_TICKETY_URL: str | None = None
+
+# Szeroka linia wymuszająca szerszy układ embeda na Discordzie
+LINIA_SZEROKA = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # Spójna paleta kolorów LSC
 KOLOR_LSC_CZERWONY = discord.Color.from_str("#E74C3C")
@@ -156,6 +162,32 @@ def sprawdz_obecny_poziom_plusa(pracownik: discord.Member) -> int:
   return obecny
 
 
+def format_ping_i_nick(member: discord.Member) -> str:
+  """Zwraca ping użytkownika oraz obok jego czytelny nick: @Ping (**Nick**)."""
+  czysty_nick = (
+      member.display_name.replace("`", "'").replace("*", "").strip()
+  )
+  return f"{member.mention} (**{czysty_nick}**)"
+
+
+def format_tylko_nick(member: discord.Member) -> str:
+  """Zwraca sam pogrubiony nick użytkownika (bez pinga)."""
+  czysty_nick = (
+      member.display_name.replace("`", "'").replace("*", "").strip()
+  )
+  return f"**{czysty_nick}**"
+
+
+def zbuduj_pingi_pracownikow(members: list[discord.Member]) -> str | None:
+  """Tworzy linię pingów do ghost pingu (bez duplikatów)."""
+  pingi: list[str] = []
+  for m in members:
+    wzmianka = m.mention
+    if wzmianka not in pingi:
+      pingi.append(wzmianka)
+  return " ".join(pingi) if pingi else None
+
+
 def wyodrebnij_wielu_czlonkow(
     tekst: str, guild: discord.Guild | None
 ) -> list[discord.Member]:
@@ -181,10 +213,22 @@ def czysta_wartosc_kodu(tekst: str) -> str:
   return czysty if czysty else "Brak"
 
 
+async def _usun_wiadomosc_po_czasie(
+    msg: discord.Message, opoznienie: float = CZAS_GHOST_PING_SEKUND
+):
+  try:
+    await asyncio.sleep(opoznienie)
+    await msg.delete()
+  except (discord.NotFound, discord.Forbidden, asyncio.CancelledError):
+    pass
+  except Exception as e:
+    print(f"Błąd usuwania ghost pingu: {e}")
+
+
 async def wyslij_do_kanalu_pmp(
     guild: discord.Guild | None,
-    content: str | None = None,
-    embed: discord.Embed | None = None,
+    embed: discord.Embed,
+    ghost_ping_content: str | None = None,
     view: discord.ui.View | None = None,
 ):
   if not guild:
@@ -192,13 +236,21 @@ async def wyslij_do_kanalu_pmp(
   ch = guild.get_channel(KANAL_PLUSY_MINUSY_POCHWALY_ID)
   if isinstance(ch, discord.TextChannel):
     try:
-      if embed and embed.description:
-        if "━━━━━━━━━━━━━━━━━━━━\n\u200b" not in embed.description:
-          embed.description = (
-              f"{embed.description}\n━━━━━━━━━━━━━━━━━━━━\n\u200b"
-          )
+      if embed.description:
+        stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
+        if stopka_linii not in embed.description:
+          embed.description = f"{embed.description}{stopka_linii}"
+
+      if ghost_ping_content:
+        ping_msg = await ch.send(
+            content=ghost_ping_content,
+            allowed_mentions=discord.AllowedMentions(
+                users=True, roles=False, everyone=False
+            ),
+        )
+        asyncio.create_task(_usun_wiadomosc_po_czasie(ping_msg))
+
       await ch.send(
-          content=content,
           embed=embed,
           view=view,
           allowed_mentions=discord.AllowedMentions(
@@ -509,7 +561,6 @@ class PotwierdzPlusInzView(discord.ui.View):
     if not message or not message.embeds:
       return []
     opis = message.embeds[0].description or ""
-    # Bierzemy tylko sekcję pracowników (przed sekcją "DODATKOWE INFORMACJE")
     sekcja_pracownikow = opis.split("📋 **DODATKOWE INFORMACJE**")[0]
     ids: list[int] = []
     for raw_id in re.findall(r"<@!?(\d{15,22})>", sekcja_pracownikow):
@@ -559,9 +610,13 @@ class PotwierdzPlusInzView(discord.ui.View):
           interaction.guild, member, interaction.user
       )
       if ok:
-        wyniki.append(f"⭐ · {member.mention} — nowy stan: `{stan}/20`")
+        wyniki.append(
+            f"⭐ · {format_ping_i_nick(member)} — nowy stan: `{stan}/20`"
+        )
       else:
-        wyniki.append(f"⚠️ · {member.mention} — {status} (`{stan}/20`)")
+        wyniki.append(
+            f"⚠️ · {format_ping_i_nick(member)} — {status} (`{stan}/20`)"
+        )
 
     for child in self.children:
       if isinstance(child, discord.ui.Button):
@@ -578,14 +633,12 @@ class PotwierdzPlusInzView(discord.ui.View):
           "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n", ""
       )
       status_blok = (
-          f"✅ · **Zatwierdził:** {interaction.user.mention}\n"
+          f"✅ · **Zatwierdził:** {format_ping_i_nick(interaction.user)}\n"
           + "\n".join(wyniki)
       )
-      if "━━━━━━━━━━━━━━━━━━━━\n\u200b" in opis:
-        opis = opis.replace(
-            "\n━━━━━━━━━━━━━━━━━━━━\n\u200b",
-            f"\n{status_blok}\n━━━━━━━━━━━━━━━━━━━━\n\u200b",
-        )
+      stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
+      if stopka_linii in opis:
+        opis = opis.replace(stopka_linii, f"\n{status_blok}{stopka_linii}")
       else:
         opis = f"{opis}\n{status_blok}"
       embed.description = opis
@@ -638,12 +691,12 @@ class PotwierdzPlusInzView(discord.ui.View):
       opis = opis.replace(
           "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n", ""
       )
-      status_blok = f"❌ · **Odrzucił:** {interaction.user.mention}"
-      if "━━━━━━━━━━━━━━━━━━━━\n\u200b" in opis:
-        opis = opis.replace(
-            "\n━━━━━━━━━━━━━━━━━━━━\n\u200b",
-            f"\n{status_blok}\n━━━━━━━━━━━━━━━━━━━━\n\u200b",
-        )
+      status_blok = (
+          f"❌ · **Odrzucił:** {format_ping_i_nick(interaction.user)}"
+      )
+      stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
+      if stopka_linii in opis:
+        opis = opis.replace(stopka_linii, f"\n{status_blok}{stopka_linii}")
       else:
         opis = f"{opis}\n{status_blok}"
       embed.description = opis
@@ -690,9 +743,12 @@ class CofnijMinusView(discord.ui.View):
     ids_do_cofniecia = self.target_ids
     if not ids_do_cofniecia and interaction.message and interaction.message.embeds:
       tekst_embeda = interaction.message.embeds[0].description or ""
-      ids_do_cofniecia = [
-          int(uid) for uid in re.findall(r"<@!?(\d{15,22})>", tekst_embeda)
-      ]
+      sekcja_pracownikow = tekst_embeda.split("📋 **DODATKOWE INFORMACJE**")[0]
+      ids_do_cofniecia = []
+      for raw_id in re.findall(r"<@!?(\d{15,22})>", sekcja_pracownikow):
+        uid = int(raw_id)
+        if uid not in ids_do_cofniecia:
+          ids_do_cofniecia.append(uid)
 
     if not ids_do_cofniecia:
       await interaction.response.send_message(
@@ -718,10 +774,10 @@ class CofnijMinusView(discord.ui.View):
       )
       if ok:
         wyniki.append(
-            f"• {member.mention} — **{status}** (obecnie `{nowa_etykieta}`)"
+            f"• {format_ping_i_nick(member)} — **{status}** (obecnie `{nowa_etykieta}`)"
         )
       else:
-        wyniki.append(f"• {member.mention} — {status}")
+        wyniki.append(f"• {format_ping_i_nick(member)} — {status}")
 
     button.disabled = True
     button.label = f"Cofnięto minus ({interaction.user.display_name[:16]})"
@@ -1406,7 +1462,7 @@ async def utworz_ticket_lsc(
     prefiks = "raport"
     tytul = "✦ LSC | OsloRP × TICKET RAPORT"
     opis = (
-        f"Witaj {interaction.user.mention}!\n\n"
+        f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
         "📌 **Wyślij tutaj zrzut ekranu przyjętego podania!**\n"
         "🏷️ **Wpisz `!odznaka`, aby wyświetlić więcej informacji!**\n\n"
         "**Wzór na raporty:**\n"
@@ -1424,7 +1480,7 @@ async def utworz_ticket_lsc(
     prefiks = "skarga"
     tytul = "✦ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE"
     opis = (
-        f"Witaj {interaction.user.mention}!\n\n"
+        f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
         "**Skarga — zastosuj się do wzoru:**\n"
         "> **Data:** *kiedy wydarzyła się zgłaszana sytuacja*\n"
         "> **Osoba Zgłaszająca:** \n"
@@ -1438,7 +1494,7 @@ async def utworz_ticket_lsc(
     prefiks = "zarzad"
     tytul = "✦ LSC | OsloRP × KONTAKT ZARZĄD"
     opis = (
-        f"Witaj {interaction.user.mention}!\n\n"
+        f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
         "👑 **Opisz dokładnie sprawę, z którą kontaktujesz się z Zarządem"
         " LSC.** Zarząd odpowie najszybciej jak to możliwe."
     )
@@ -1645,28 +1701,30 @@ async def plus_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
+  osoba_info = format_ping_i_nick(osoba)
+  nadajacy_info = format_ping_i_nick(interaction.user)
+  ghost_ping = zbuduj_pingi_pracownikow([osoba])
 
-  # ŚCIEŻKA DLA INŻYNIERA: wymaga kliknięcia "Zatwierdź plusa" przez Zarząd
   if czy_tylko_inzynier(interaction.user):
     obecny_stan = sprawdz_obecny_poziom_plusa(osoba)
     if obecny_stan >= 20:
       await interaction.response.send_message(
-          f"⚠️ Nie wysłano wniosku dla {osoba.mention}: **Limit 20/20 plusów osiągnięty** (`20/20`).",
+          f"⚠️ Nie wysłano wniosku dla {osoba_info}: **Limit 20/20 plusów osiągnięty** (`20/20`).",
           ephemeral=True,
       )
       return
 
     opis = (
         "👤 **INFORMACJE O PRACOWNIKU**\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🪪 · **Pracownik:** {osoba.mention}\n"
+        f"{LINIA_SZEROKA}\n"
+        f"🪪 · **Pracownik:** {osoba_info}\n"
         "➕ · **Wnioskowane Plusy:** `1`\n"
         f"⭐ · **Aktualny Stan Plusów:** `{obecny_stan}/20` → `{obecny_stan + 1}/20`\n"
         f"📝 · **Powód Nadania:** **{powod_czysty}**\n"
         "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n\n"
         "📋 **DODATKOWE INFORMACJE**\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🔧 · **Wypisał (Inż.):** {interaction.user.mention}"
+        f"{LINIA_SZEROKA}\n"
+        f"🔧 · **Wypisał (Inż.):** {nadajacy_info}"
     )
     embed = discord.Embed(
         title="🔧 LSC 🔧 | OsloRP × PLUSY (DO ZATWIERDZENIA)",
@@ -1678,44 +1736,43 @@ async def plus_cmd(
 
     await wyslij_do_kanalu_pmp(
         interaction.guild,
-        content=None,
         embed=embed,
+        ghost_ping_content=ghost_ping,
         view=PotwierdzPlusInzView([osoba.id]),
     )
     await wyslij_log_komendy(
         interaction.guild,
         interaction.user,
         "plus (oczekuje na Zarząd)",
-        f"Osoba: {osoba.mention} | Aktualny stan: `{obecny_stan}/20` | Powód: `{powod_czysty}`",
+        f"Osoba: {osoba_info} | Aktualny stan: `{obecny_stan}/20` | Powód: `{powod_czysty}`",
     )
     await interaction.response.send_message(
-        f"⏳ Wysłano propozycję +1 plusa dla {osoba.mention} — **czeka na potwierdzenie Zarządu**.",
+        f"⏳ Wysłano propozycję +1 plusa dla {osoba_info} — **czeka na potwierdzenie Zarządu**.",
         ephemeral=True,
     )
     return
 
-  # ŚCIEŻKA DLA ZARZĄDU: nadaje od razu
   ok, stan, status = await nadaj_kolejny_plus_pracownikowi(
       interaction.guild, osoba, interaction.user
   )
 
   if not ok:
     await interaction.response.send_message(
-        f"⚠️ Nie przyznano plusa dla {osoba.mention}: **{status}** (`{stan}/20`).",
+        f"⚠️ Nie przyznano plusa dla {osoba_info}: **{status}** (`{stan}/20`).",
         ephemeral=True,
     )
     return
 
   opis = (
       "👤 **INFORMACJE O PRACOWNIKU**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"🪪 · **Pracownik:** {osoba.mention}\n"
+      f"{LINIA_SZEROKA}\n"
+      f"🪪 · **Pracownik:** {osoba_info}\n"
       "➕ · **Nadano Plusów:** `1`\n"
       f"⭐ · **Aktualny Stan Plusów:** `{stan}/20`\n"
       f"📝 · **Powód Nadania:** **{powod_czysty}**\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** {interaction.user.mention}"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_info}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × PLUSY",
@@ -1725,15 +1782,17 @@ async def plus_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=None, embed=embed)
+  await wyslij_do_kanalu_pmp(
+      interaction.guild, embed=embed, ghost_ping_content=ghost_ping
+  )
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
       "plus",
-      f"Osoba: {osoba.mention} | Stan: `{stan}/20` | Powód: `{powod_czysty}`",
+      f"Osoba: {osoba_info} | Stan: `{stan}/20` | Powód: `{powod_czysty}`",
   )
   await interaction.response.send_message(
-      f"✅ Przyznano +1 plusa dla {osoba.mention} (`{stan}/20`).",
+      f"✅ Przyznano +1 plusa dla {osoba_info} (`{stan}/20`).",
       ephemeral=True,
   )
 
@@ -1766,21 +1825,26 @@ async def plusy_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
+  nadajacy_info = format_ping_i_nick(interaction.user)
 
-  # ŚCIEŻKA DLA INŻYNIERA: wymaga kliknięcia "Zatwierdź plusa" przez Zarząd
   if czy_tylko_inzynier(interaction.user):
     kandydaci: list[str] = []
+    kandydaci_members: list[discord.Member] = []
     kandydaci_id: list[int] = []
     pominieti: list[str] = []
 
     for m in members:
       obecny_stan = sprawdz_obecny_poziom_plusa(m)
       if obecny_stan >= 20:
-        pominieti.append(f"• {m.mention} (Limit 20/20 plusów osiągnięty)")
+        pominieti.append(
+            f"• {format_ping_i_nick(m)} (Limit 20/20 plusów osiągnięty)"
+        )
       else:
+        kandydaci_members.append(m)
         kandydaci_id.append(m.id)
         kandydaci.append(
-            f"⭐ · {m.mention} — stan: `{obecny_stan}/20` → `{obecny_stan + 1}/20`"
+            f"⭐ · {format_ping_i_nick(m)} — stan: `{obecny_stan}/20` →"
+            f" `{obecny_stan + 1}/20`"
         )
 
     if not kandydaci:
@@ -1792,15 +1856,15 @@ async def plusy_cmd(
 
     opis = (
         "👥 **INFORMACJE O PRACOWNIKACH**\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"{LINIA_SZEROKA}\n"
         "➕ · **Wnioskowane Plusy:** `1` / osoba\n"
         f"📝 · **Powód Nadania:** **{powod_czysty}**\n"
         "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n\n"
         + "\n".join(kandydaci)
         + "\n\n"
         "📋 **DODATKOWE INFORMACJE**\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🔧 · **Wypisał (Inż.):** {interaction.user.mention}"
+        f"{LINIA_SZEROKA}\n"
+        f"🔧 · **Wypisał (Inż.):** {nadajacy_info}"
     )
     embed = discord.Embed(
         title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE (DO ZATWIERDZENIA)",
@@ -1812,8 +1876,8 @@ async def plusy_cmd(
 
     await wyslij_do_kanalu_pmp(
         interaction.guild,
-        content=None,
         embed=embed,
+        ghost_ping_content=zbuduj_pingi_pracownikow(kandydaci_members),
         view=PotwierdzPlusInzView(kandydaci_id),
     )
     await wyslij_log_komendy(
@@ -1832,8 +1896,8 @@ async def plusy_cmd(
     )
     return
 
-  # ŚCIEŻKA DLA ZARZĄDU: nadaje od razu
   przyznani: list[str] = []
+  przyznani_members: list[discord.Member] = []
   pominieti_zarzad: list[str] = []
 
   for m in members:
@@ -1841,9 +1905,12 @@ async def plusy_cmd(
         interaction.guild, m, interaction.user
     )
     if ok:
-      przyznani.append(f"⭐ · {m.mention} — stan: `{stan}/20`")
+      przyznani_members.append(m)
+      przyznani.append(f"⭐ · {format_ping_i_nick(m)} — stan: `{stan}/20`")
     else:
-      pominieti_zarzad.append(f"• {m.mention} ({status} — `{stan}/20`)")
+      pominieti_zarzad.append(
+          f"• {format_ping_i_nick(m)} ({status} — `{stan}/20`)"
+      )
 
   if not przyznani:
     await interaction.response.send_message(
@@ -1854,14 +1921,14 @@ async def plusy_cmd(
 
   opis = (
       "👥 **INFORMACJE O PRACOWNIKACH**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"{LINIA_SZEROKA}\n"
       "➕ · **Nadano Plusów:** `1` / osoba\n"
       f"📝 · **Powód Nadania:** **{powod_czysty}**\n\n"
       + "\n".join(przyznani)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** {interaction.user.mention}"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_info}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE",
@@ -1871,7 +1938,11 @@ async def plusy_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=None, embed=embed)
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow(przyznani_members),
+  )
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
@@ -1913,10 +1984,12 @@ async def minus_cmd(
       interaction.guild, osoba, interaction.user
   )
   powod_czysty = czysta_wartosc_kodu(powod)
+  osoba_info = format_ping_i_nick(osoba)
+  nadajacy_info = format_ping_i_nick(interaction.user)
 
   if not ok:
     await interaction.response.send_message(
-        f"⚠️ Nie przyznano minusa dla {osoba.mention}: **{status}**.",
+        f"⚠️ Nie przyznano minusa dla {osoba_info}: **{status}**.",
         ephemeral=True,
     )
     return
@@ -1929,13 +2002,13 @@ async def minus_cmd(
   )
   opis = (
       "👤 **INFORMACJE O PRACOWNIKU**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"🪪 · **Pracownik:** {osoba.mention}\n"
+      f"{LINIA_SZEROKA}\n"
+      f"🪪 · **Pracownik:** {osoba_info}\n"
       f"🔻 · **Aktualny Próg Minusów:** `{etykieta}`\n"
       f"📝 · **Powód Nadania:** **{powod_czysty}**{uwaga_degrad}\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** {interaction.user.mention}"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_info}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × MINUSY",
@@ -1947,18 +2020,18 @@ async def minus_cmd(
 
   await wyslij_do_kanalu_pmp(
       interaction.guild,
-      content=None,
       embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow([osoba]),
       view=CofnijMinusView([osoba.id]),
   )
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
       "minus",
-      f"Osoba: {osoba.mention} | Próg: `{etykieta}` | Powód: `{powod_czysty}`",
+      f"Osoba: {osoba_info} | Próg: `{etykieta}` | Powód: `{powod_czysty}`",
   )
   await interaction.response.send_message(
-      f"✅ Nadano próg `{etykieta}` dla {osoba.mention}.", ephemeral=True
+      f"✅ Nadano próg `{etykieta}` dla {osoba_info}.", ephemeral=True
   )
 
 
@@ -1990,7 +2063,9 @@ async def minusy_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
+  nadajacy_info = format_ping_i_nick(interaction.user)
   przyznani: list[str] = []
+  przyznani_members: list[discord.Member] = []
   pominieti: list[str] = []
   przyznane_id: list[int] = []
   ma_trzy_minusy = False
@@ -2000,13 +2075,16 @@ async def minusy_cmd(
         interaction.guild, m, interaction.user
     )
     if ok:
+      przyznani_members.append(m)
       przyznane_id.append(m.id)
       dopisek_3 = " — **DEGRAD (`-3/3`)!**" if poziom == 3 else ""
       if poziom == 3:
         ma_trzy_minusy = True
-      przyznani.append(f"🔻 · {m.mention} — próg: `{etykieta}`{dopisek_3}")
+      przyznani.append(
+          f"🔻 · {format_ping_i_nick(m)} — próg: `{etykieta}`{dopisek_3}"
+      )
     else:
-      pominieti.append(f"• {m.mention} ({status})")
+      pominieti.append(f"• {format_ping_i_nick(m)} ({status})")
 
   if not przyznani:
     await interaction.response.send_message(
@@ -2023,13 +2101,13 @@ async def minusy_cmd(
   )
   opis = (
       "👥 **INFORMACJE O PRACOWNIKACH**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"{LINIA_SZEROKA}\n"
       f"📝 · **Powód Nadania:** **{powod_czysty}**{uwaga_degrad}\n\n"
       + "\n".join(przyznani)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** {interaction.user.mention}"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_info}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × MINUSY GRUPOWE",
@@ -2041,8 +2119,8 @@ async def minusy_cmd(
 
   await wyslij_do_kanalu_pmp(
       interaction.guild,
-      content=None,
       embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow(przyznani_members),
       view=CofnijMinusView(przyznane_id),
   )
   await wyslij_log_komendy(
@@ -2091,10 +2169,12 @@ async def pochwala_cmd(
       interaction.guild, osoba, interaction.user
   )
   powod_czysty = czysta_wartosc_kodu(powod)
+  osoba_info = format_ping_i_nick(osoba)
+  nadajacy_info = format_ping_i_nick(interaction.user)
 
   if not ok:
     await interaction.response.send_message(
-        f"⚠️ Nie przyznano pochwały dla {osoba.mention}: **{info_plusa}**.",
+        f"⚠️ Nie przyznano pochwały dla {osoba_info}: **{info_plusa}**.",
         ephemeral=True,
     )
     return
@@ -2114,13 +2194,13 @@ async def pochwala_cmd(
 
   opis = (
       "👤 **INFORMACJE O PRACOWNIKU**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"🪪 · **Pracownik:** {osoba.mention}\n"
+      f"{LINIA_SZEROKA}\n"
+      f"🪪 · **Pracownik:** {osoba_info}\n"
       f"🏅 · **Poziom Pochwały:** `{etykieta}`\n"
       f"📝 · **Powód Nadania:** **{powod_czysty}**{info_2_na_2}\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** {interaction.user.mention}"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_info}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × POCHWAŁY",
@@ -2130,18 +2210,22 @@ async def pochwala_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=None, embed=embed)
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow([osoba]),
+  )
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
       "pochwala",
       (
-          f"Osoba: {osoba.mention} | Pochwała: `{etykieta}` | Plus: `{dodano_plusa}`"
-          f" | Powód: `{powod_czysty}`"
+          f"Osoba: {osoba_info} | Pochwała: `{etykieta}` | Plus:"
+          f" `{dodano_plusa}` | Powód: `{powod_czysty}`"
       ),
   )
   await interaction.response.send_message(
-      f"✅ Nadano pochwałę `{etykieta}` dla {osoba.mention}.", ephemeral=True
+      f"✅ Nadano pochwałę `{etykieta}` dla {osoba_info}.", ephemeral=True
   )
 
 
@@ -2173,7 +2257,9 @@ async def pochwaly_cmd(
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
+  nadajacy_info = format_ping_i_nick(interaction.user)
   przyznani: list[str] = []
+  przyznani_members: list[discord.Member] = []
   pominieti: list[str] = []
   byl_plus_z_pochwaly = False
 
@@ -2189,6 +2275,7 @@ async def pochwaly_cmd(
         interaction.guild, m, interaction.user
     )
     if ok:
+      przyznani_members.append(m)
       dopisek_plus = ""
       if poziom == 2:
         if dodano_plusa:
@@ -2196,9 +2283,11 @@ async def pochwaly_cmd(
           dopisek_plus = f" — **+1 PLUS (`{stan_plusow}/20`)!**"
         else:
           dopisek_plus = f" (*plus: {info_plusa}*)"
-      przyznani.append(f"🏅 · {m.mention} — pochwała: `{etykieta}`{dopisek_plus}")
+      przyznani.append(
+          f"🏅 · {format_ping_i_nick(m)} — pochwała: `{etykieta}`{dopisek_plus}"
+      )
     else:
-      pominieti.append(f"• {m.mention} ({info_plusa})")
+      pominieti.append(f"• {format_ping_i_nick(m)} ({info_plusa})")
 
   if not przyznani:
     await interaction.response.send_message(
@@ -2215,13 +2304,13 @@ async def pochwaly_cmd(
   )
   opis = (
       "👥 **INFORMACJE O PRACOWNIKACH**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
+      f"{LINIA_SZEROKA}\n"
       f"📝 · **Powód Nadania:** **{powod_czysty}**{info_dod_embed}\n\n"
       + "\n".join(przyznani)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
-      "━━━━━━━━━━━━━━━━━━━━\n"
-      f"👑 · **Przyznał:** {interaction.user.mention}"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Przyznał:** {nadajacy_info}"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × POCHWAŁY GRUPOWE",
@@ -2231,7 +2320,11 @@ async def pochwaly_cmd(
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
-  await wyslij_do_kanalu_pmp(interaction.guild, content=None, embed=embed)
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow(przyznani_members),
+  )
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
