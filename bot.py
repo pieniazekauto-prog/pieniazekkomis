@@ -72,8 +72,9 @@ ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
 BANNER_TICKETY_URL: str | None = None
 
-# Szeroka linia wymuszająca szerszy układ embeda na Discordzie
-LINIA_SZEROKA = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+# Szeroka linia + niewidoczny rozpychacz wymuszający stałą maksymalną szerokość embeda (max size)
+LINIA_SZEROKA = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+MAX_SZEROKOSC_SPACER = "\u2800" * 48
 
 # Spójna paleta kolorów LSC
 KOLOR_LSC_CZERWONY = discord.Color.from_str("#E74C3C")
@@ -126,6 +127,15 @@ AKTYWNE_ZAMYKANIE_TICKETOW: dict[int, asyncio.Task] = {}
 # ==============================================================================
 # 3. FUNKCJE POMOCNICZE I LOGIKA RÓL
 # ==============================================================================
+def wymus_max_szerokosc_embeda(embed: discord.Embed) -> discord.Embed:
+  """Wymusza stałą maksymalną szerokość embeda na Discordzie niezależnie od treści."""
+  stopka_max = f"\n{LINIA_SZEROKA}\n{MAX_SZEROKOSC_SPACER}"
+  opis = embed.description or ""
+  if MAX_SZEROKOSC_SPACER not in opis:
+    embed.description = f"{opis}{stopka_max}" if opis else MAX_SZEROKOSC_SPACER
+  return embed
+
+
 def czy_zarzad(user: discord.abc.User | discord.Member) -> bool:
   if not isinstance(user, discord.Member):
     return False
@@ -241,10 +251,7 @@ async def wyslij_do_kanalu_pmp(
   ch = guild.get_channel(KANAL_PLUSY_MINUSY_POCHWALY_ID)
   if isinstance(ch, discord.TextChannel):
     try:
-      if embed.description:
-        stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
-        if stopka_linii not in embed.description:
-          embed.description = f"{embed.description}{stopka_linii}"
+      wymus_max_szerokosc_embeda(embed)
 
       if ghost_ping_content:
         ping_msg = await ch.send(
@@ -285,6 +292,7 @@ async def wyslij_log_komendy(
     embed.add_field(name="👑 Użył", value=wywolujacy.mention, inline=True)
     embed.add_field(name="⌨️ Komenda", value=f"`{komenda}`", inline=True)
     embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Logi Komend")
+    wymus_max_szerokosc_embeda(embed)
     try:
       await ch.send(
           embed=embed,
@@ -663,12 +671,13 @@ class PotwierdzPlusInzView(discord.ui.View):
           f"{podsumowanie_licznikow}\n"
           + "\n".join(wyniki)
       )
-      stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
-      if stopka_linii in opis:
-        opis = opis.replace(stopka_linii, f"\n{status_blok}{stopka_linii}")
+      stopka_max = f"\n{LINIA_SZEROKA}\n{MAX_SZEROKOSC_SPACER}"
+      if stopka_max in opis:
+        opis = opis.replace(stopka_max, f"\n{status_blok}{stopka_max}")
       else:
         opis = f"{opis}\n{status_blok}"
       embed.description = opis
+      wymus_max_szerokosc_embeda(embed)
       await interaction.message.edit(embed=embed, view=self)
     elif interaction.message:
       await interaction.message.edit(view=self)
@@ -721,12 +730,13 @@ class PotwierdzPlusInzView(discord.ui.View):
       status_blok = (
           f"❌ · **Odrzucił:** {format_tylko_ping(interaction.user)}"
       )
-      stopka_linii = f"\n{LINIA_SZEROKA}\n\u2800"
-      if stopka_linii in opis:
-        opis = opis.replace(stopka_linii, f"\n{status_blok}{stopka_linii}")
+      stopka_max = f"\n{LINIA_SZEROKA}\n{MAX_SZEROKOSC_SPACER}"
+      if stopka_max in opis:
+        opis = opis.replace(stopka_max, f"\n{status_blok}{stopka_max}")
       else:
         opis = f"{opis}\n{status_blok}"
       embed.description = opis
+      wymus_max_szerokosc_embeda(embed)
       await interaction.message.edit(embed=embed, view=self)
     elif interaction.message:
       await interaction.message.edit(view=self)
@@ -1380,6 +1390,7 @@ class PanelRaportuTicketuView(discord.ui.View):
               f"OSLORP • LSC • Przejął: {interaction.user.display_name}{dopisek_autor}"
           )
       )
+      wymus_max_szerokosc_embeda(embed)
       await interaction.message.edit(embed=embed, view=self)
     elif interaction.message:
       await interaction.message.edit(view=self)
@@ -1455,6 +1466,7 @@ class PanelAkcjiTicketuView(discord.ui.View):
               f"OSLORP • LSC • Przejął: {interaction.user.display_name}{dopisek_autor}"
           )
       )
+      wymus_max_szerokosc_embeda(embed)
       await interaction.message.edit(embed=embed, view=self)
     elif interaction.message:
       await interaction.message.edit(view=self)
@@ -1653,6 +1665,7 @@ async def utworz_ticket_lsc(
           f" Autor ID: {interaction.user.id}"
       )
   )
+  wymus_max_szerokosc_embeda(embed)
 
   await kanal.send(
       content=f"🔔 <@&{ROL_PING_ZARZAD_ID}> | {interaction.user.mention}",
@@ -1739,6 +1752,7 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
       text="© 2026 🔧 LSC 🔧 | OsloRP × Panel Ticketów",
       icon_url=guild.icon.url if guild and guild.icon else None,
   )
+  wymus_max_szerokosc_embeda(embed)
   return embed
 
 
