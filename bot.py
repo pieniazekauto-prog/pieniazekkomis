@@ -41,7 +41,7 @@ intents.members = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# Role Zarządu LSC (tickety + zatwierdzanie plusów od Inż. + "Cofnij minus")
+# Role Zarządu LSC (tickety + zatwierdzanie plusów od Inż. + "Cofnij minus" + odznaki)
 ROLE_ZARZADU = {
     1143211475637387407,  # Zarząd LSC
 }
@@ -154,7 +154,7 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
 # Czas po którym znika ghost ping (w sekundach)
 CZAS_GHOST_PING_SEKUND = 3
 
-# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala, komendy odznak)
+# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala)
 ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
@@ -2327,7 +2327,7 @@ def _format_podgladu_grupowych_zmian(
 
 
 class PotwierdzZmianeOdznakiView(discord.ui.View):
-  """Przyciski pod embedem oczekującej zmiany na kanale #odznaki."""
+  """Przyciski pod embedem oczekującej zmiany na kanale #odznaki (tylko Zarząd LSC)."""
 
   def __init__(self):
     super().__init__(timeout=None)
@@ -2341,11 +2341,11 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
   async def potwierdz_w_grze(
       self, interaction: discord.Interaction, button: discord.ui.Button
   ):
-    if not czy_kadra_pmp(interaction.user) or not isinstance(
+    if not czy_zarzad(interaction.user) or not isinstance(
         interaction.user, discord.Member
     ):
       await interaction.response.send_message(
-          "❌ Tylko **Kadra LSC** może potwierdzić wykonanie zmiany w grze.",
+          "❌ Tylko **Zarząd LSC** może potwierdzić wykonanie zmiany w grze.",
           ephemeral=True,
       )
       return
@@ -2574,11 +2574,11 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
   async def anuluj_zmiane(
       self, interaction: discord.Interaction, button: discord.ui.Button
   ):
-    if not czy_kadra_pmp(interaction.user) or not isinstance(
+    if not czy_zarzad(interaction.user) or not isinstance(
         interaction.user, discord.Member
     ):
       await interaction.response.send_message(
-          "❌ Tylko **Kadra LSC** może anulować tę zmianę.",
+          "❌ Tylko **Zarząd LSC** może anulować tę zmianę.",
           ephemeral=True,
       )
       return
@@ -3317,20 +3317,20 @@ async def pochwaly_cmd(
   )
 
 
-# --- KOMENDY ODZNAK ---
+# --- KOMENDY ODZNAK (TYLKO ZARZĄD LSC) ---
 @bot.tree.command(
-    name="dodaj_odznaka",
-    description="[Kadra LSC] Dodaj osobę od razu do odznaki, np. '180 James Carter'",
+    name="odznaka+",
+    description="[Zarząd] Dodaj osobę od razu do odznaki, np. '180 James Carter'",
 )
 @app_commands.describe(
     wpis="Numer oraz imię i nazwisko, np. 180 James Carter",
 )
-async def dodaj_odznaka_cmd(interaction: discord.Interaction, wpis: str):
-  if not czy_kadra_pmp(interaction.user) or not isinstance(
+async def odznaka_plus_cmd(interaction: discord.Interaction, wpis: str):
+  if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
     await interaction.response.send_message(
-        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może zarządzać odznakami.", ephemeral=True
     )
     return
   if not interaction.guild:
@@ -3383,7 +3383,7 @@ async def dodaj_odznaka_cmd(interaction: discord.Interaction, wpis: str):
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "dodaj_odznaka",
+      "odznaka+",
       f"`{log_linia}` | Ranga: `{tekst_rangi}`",
   )
   await interaction.response.send_message(
@@ -3394,18 +3394,18 @@ async def dodaj_odznaka_cmd(interaction: discord.Interaction, wpis: str):
 
 
 @bot.tree.command(
-    name="usun_odznaka",
-    description="[Kadra LSC] Usuń osobę z odznaki, np. wpisz '17 Martini Gusini'",
+    name="odznaka-",
+    description="[Zarząd] Usuń osobę z odznaki, np. wpisz '17 Martini Gusini'",
 )
 @app_commands.describe(
     wpis="Numer oraz opcjonalnie imię i nazwisko, np. 17 Martini Gusini",
 )
-async def usun_odznaka_cmd(interaction: discord.Interaction, wpis: str):
-  if not czy_kadra_pmp(interaction.user) or not isinstance(
+async def odznaka_minus_cmd(interaction: discord.Interaction, wpis: str):
+  if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
     await interaction.response.send_message(
-        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może zarządzać odznakami.", ephemeral=True
     )
     return
   if not interaction.guild:
@@ -3453,7 +3453,7 @@ async def usun_odznaka_cmd(interaction: discord.Interaction, wpis: str):
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "usun_odznaka (oczekuje)",
+      "odznaka- (oczekuje)",
       f"`{log_linia}`",
   )
   await interaction.response.send_message(
@@ -3466,7 +3466,7 @@ async def usun_odznaka_cmd(interaction: discord.Interaction, wpis: str):
 
 @bot.tree.command(
     name="zmienodznake",
-    description="[Kadra LSC] Przenieś przypisaną osobę na inny numer odznaki (w górę lub w dół)",
+    description="[Zarząd] Przenieś przypisaną osobę na inny numer odznaki (w górę lub w dół)",
 )
 @app_commands.describe(
     obecny_numer="Obecny numer odznaki, np. 180",
@@ -3477,11 +3477,11 @@ async def zmien_odznake_cmd(
     obecny_numer: str,
     nowy_numer: str,
 ):
-  if not czy_kadra_pmp(interaction.user) or not isinstance(
+  if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
     await interaction.response.send_message(
-        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może zarządzać odznakami.", ephemeral=True
     )
     return
   if not interaction.guild:
@@ -3551,7 +3551,7 @@ async def zmien_odznake_cmd(
 
 @bot.tree.command(
     name="zmiendane",
-    description="[Kadra LSC] Ustaw nowe dane / osobę przy wybranej odznace, np. 184 James Carter",
+    description="[Zarząd] Ustaw nowe dane / osobę przy wybranej odznace, np. 184 James Carter",
 )
 @app_commands.describe(
     odznaka="Numer odznaki, np. 184",
@@ -3562,11 +3562,11 @@ async def zmien_dane_cmd(
     odznaka: str,
     nowa_osoba: str,
 ):
-  if not czy_kadra_pmp(interaction.user) or not isinstance(
+  if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
     await interaction.response.send_message(
-        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może zarządzać odznakami.", ephemeral=True
     )
     return
   if not interaction.guild:
@@ -3627,18 +3627,18 @@ async def zmien_dane_cmd(
 
 
 @bot.tree.command(
-    name="odznaka_awanse",
-    description="[Kadra LSC] Grupowy import cotygodniowych awansów, usunięć i dodań odznak",
+    name="odznakiall",
+    description="[Zarząd] Grupowy import cotygodniowych awansów, usunięć i dodań odznak",
 )
 @app_commands.describe(
     zmiany="Wklej blok zmian, np. '-153', '161 na 100', '[32] → [52]', '+161 Nate Nevada'",
 )
-async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
-  if not czy_kadra_pmp(interaction.user) or not isinstance(
+async def odznakiall_cmd(interaction: discord.Interaction, zmiany: str):
+  if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
     await interaction.response.send_message(
-        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może zarządzać odznakami.", ephemeral=True
     )
     return
   if not interaction.guild:
@@ -3684,7 +3684,7 @@ async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "odznaka_awanse (oczekuje)",
+      "odznakiall (oczekuje)",
       (
           f"Usunięć: `{len(usuniecia)}` | Zmian: `{len(lista_zmian)}` |"
           f" Dodań: `{len(lista_dodan)}`"
@@ -3702,7 +3702,7 @@ async def odznaka_awanse_cmd(interaction: discord.Interaction, zmiany: str):
 
 @bot.tree.command(
     name="odznaka_import_pelny",
-    description="[Kadra LSC] Importuj całą listę z automatycznym przypisaniem ról bez zakresów",
+    description="[Zarząd] Importuj całą listę z automatycznym przypisaniem ról bez zakresów",
 )
 @app_commands.describe(
     lista="Wklej całą listę z wpisami [numer] - Osoba",
@@ -3713,11 +3713,11 @@ async def odznaka_import_pelny_cmd(
     lista: str,
     nadpisz: bool = True,
 ):
-  if not czy_kadra_pmp(interaction.user) or not isinstance(
+  if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
     await interaction.response.send_message(
-        "❌ Brak uprawnień do zarządzania odznakami.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może zarządzać odznakami.", ephemeral=True
     )
     return
   if not interaction.guild:
