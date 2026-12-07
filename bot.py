@@ -2758,7 +2758,7 @@ def zbuduj_embed_zmiany_kadrowej(
   opis_aw = (
       "📋 **ZMIANY KADROWE LSC**\n"
       f"{LINIA_SZEROKA}\n"
-      + "\n".join(linie_awanse)
+      + "\n\n".join(linie_awanse)
       + "\n\n"
       "📋 **DODATKOWE INFORMACJE**\n"
       f"{LINIA_SZEROKA}\n"
@@ -2774,20 +2774,18 @@ def zbuduj_embed_zmiany_kadrowej(
   return embed_aw
 
 
-async def zastosuj_zmiane_kadrowa_po_potwierdzeniu(
+async def zastosuj_zmiane_kadrowa_bez_listy_odznak(
     guild: discord.Guild,
-    stan: dict,
     pozycja: dict,
     zarzadzajacy: discord.Member,
 ) -> tuple[str, str]:
   """
-  Wykonuje po potwierdzeniu w grze:
-  1) aktualizację odznaki na liście (chyba że stopień to Trial Inżynier lub odznaka się nie zmienia),
-  2) zmianę roli stopnia na Discordzie,
-  3) zmianę nicku na Discordzie,
-  4) zmianę nazwy ticketu, przeniesienie go do kategorii nowego stopnia oraz wysłanie info o nowej odznace na ticket,
-  5) buduje wpis na kanał awanse-degrady.
-  Zwraca: (skrot_log, linia_do_kanalu_awansow).
+  Wykonuje od razu przy /awans, /degrad i /podsumowanie:
+  1) zmianę roli stopnia na Discordzie,
+  2) zmianę nicku na Discordzie,
+  3) zmianę nazwy i kategorii ticketu + wiadomość o nowej odznace na ticket,
+  4) buduje wpis na kanał awanse-degrady z osobnymi linijkami dla rangi, odznaki i powodu.
+  (Samą listę odznak aktualizuje dopiero kliknięcie potwierdzenia na #odznaki.)
   """
   typ = str(pozycja.get("typ", "awans")).lower()
   nowy_stopien_key = str(pozycja.get("nowy_stopien_key", ""))
@@ -2805,6 +2803,8 @@ async def zastosuj_zmiane_kadrowa_po_potwierdzeniu(
   user_id = pozycja.get("user_id")
   powod = str(pozycja.get("powod") or "Brak").strip()
   zmienia_odznake = bool(pozycja.get("zmienia_odznake", True))
+  if not zmienia_odznake:
+    nowy_numer = stary_numer
 
   member: discord.Member | None = None
   if user_id:
@@ -2820,66 +2820,11 @@ async def zastosuj_zmiane_kadrowa_po_potwierdzeniu(
   if not osoba_nazwa and member:
     osoba_nazwa = re.sub(r"^\[[^\]]+\]\s*", "", member.display_name).strip()
 
-  # 1. Lista odznak
-  odznaka_zmieniona = False
-  if not zmienia_odznake:
-    nowy_numer = stary_numer
-  elif stary_numer:
-    sec_key, idx, stary_item = _znajdz_wpis_po_numerze(
-        stan["wpisy"], stary_numer
-    )
-    osoba_do_wpisu = (
-        osoba_nazwa
-        or (str(stary_item.get("osoba", "")).strip() if stary_item else "")
-        or "Pracownik"
-    )
-    uid_do_wpisu = (
-        member.id
-        if member
-        else (stary_item.get("user_id") if stary_item else None)
-    )
-    if sec_key is not None and idx is not None:
-      stan["wpisy"][sec_key].pop(idx)
+  odznaka_zmieniona = bool(
+      zmienia_odznake and nowy_numer and nowy_numer != stary_numer
+  )
 
-    if nowy_numer:
-      docelowy_key = str(nowy_stopien["badge_section_key"])
-      _znajdz_lub_utworz_range(
-          stan,
-          role_id=int(nowy_stopien["role_id"]),
-          nazwa=nowy_stopien_nazwa,
-          min_nr=nowy_stopien.get("min_nr"),
-          max_nr=nowy_stopien.get("max_nr"),
-      )
-      zaj_sec, zaj_idx, _ = _znajdz_wpis_po_numerze(
-          stan["wpisy"], nowy_numer
-      )
-      if zaj_sec is not None and zaj_idx is not None:
-        stan["wpisy"][zaj_sec].pop(zaj_idx)
-
-      stan["wpisy"].setdefault(docelowy_key, []).append({
-          "numer": nowy_numer,
-          "osoba": osoba_do_wpisu,
-          "user_id": uid_do_wpisu,
-      })
-      if nowy_numer != stary_numer:
-        odznaka_zmieniona = True
-  elif nowy_numer and osoba_nazwa:
-    docelowy_key = str(nowy_stopien["badge_section_key"])
-    _znajdz_lub_utworz_range(
-        stan,
-        role_id=int(nowy_stopien["role_id"]),
-        nazwa=nowy_stopien_nazwa,
-        min_nr=nowy_stopien.get("min_nr"),
-        max_nr=nowy_stopien.get("max_nr"),
-    )
-    stan["wpisy"].setdefault(docelowy_key, []).append({
-        "numer": nowy_numer,
-        "osoba": osoba_nazwa,
-        "user_id": member.id if member else None,
-    })
-    odznaka_zmieniona = True
-
-  # 2. Zmiana ról stopni na Discordzie
+  # 1. Zmiana ról stopni na Discordzie
   info_role = ""
   if member:
     wszystkie_role_stopni = {
@@ -2914,7 +2859,7 @@ async def zastosuj_zmiane_kadrowa_po_potwierdzeniu(
     except discord.Forbidden:
       info_role = "brak uprawnień do zmiany ról"
 
-    # 3. Zmiana nicku na DC pod nową odznakę
+    # 2. Zmiana nicku na DC pod nową odznakę
     if nowy_numer and osoba_nazwa:
       nowy_nick = zbuduj_nick_pracownika(nowy_numer, osoba_nazwa)
       try:
@@ -2929,7 +2874,7 @@ async def zastosuj_zmiane_kadrowa_po_potwierdzeniu(
   else:
     info_role = "brak osoby na DC"
 
-  # 4. Nazwa i kategoria ticketu + wiadomość o nowej odznace na ticket
+  # 3. Nazwa i kategoria ticketu + wiadomość o nowej odznace na ticket
   ticket_ch = await znajdz_ticket_pracownika(guild, member, osoba_nazwa)
   if ticket_ch:
     docelowa_kat_id = int(nowy_stopien["category_id"])
@@ -2964,19 +2909,20 @@ async def zastosuj_zmiane_kadrowa_po_potwierdzeniu(
       except Exception:
         pass
 
-  # 5. Teksty podsumowania
+  # 4. Tekst wpisu do kanału awanse-degrady (osobne linijki dla rangi, odznaki i powodu)
   ikona = "⬆️" if typ == "awans" else "⬇️"
   etykieta_typ = "AWANS" if typ == "awans" else "DEGRAD"
   osoba_wzmianka = member.mention if member else f"**{osoba_nazwa}**"
   nr_opis = (
       f"`[{stary_numer}]` → `[{nowy_numer}]`"
       if stary_numer and nowy_numer and stary_numer != nowy_numer
-      else (f"`[{nowy_numer}]`" if nowy_numer else "bez zmiany odznaki")
+      else (f"`[{nowy_numer}]`" if nowy_numer else "bez zmiany")
   )
   linia_awanse = (
-      f"{ikona} **{etykieta_typ}** · {osoba_wzmianka} (**{osoba_nazwa}**)"
-      f" | `{stary_stopien_nazwa}` → **`{nowy_stopien_nazwa}`** | Odznaka:"
-      f" {nr_opis} | Powód: *{powod}*"
+      f"{ikona} **{etykieta_typ}** · {osoba_wzmianka} (**{osoba_nazwa}**)\n"
+      f"↳ **Ranga:** `{stary_stopien_nazwa}` → **`{nowy_stopien_nazwa}`**\n"
+      f"↳ **Odznaka:** {nr_opis}\n"
+      f"↳ **Powód:** *{powod}*"
   )
   skrot_log = (
       f"{etykieta_typ}: {osoba_nazwa} ({stary_stopien_nazwa} ->"
@@ -3135,7 +3081,6 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
 
     typ = akcja.get("typ")
     komunikat_wynik = ""
-    linie_awanse: list[str] = []
 
     if typ == "usun":
       numer = str(akcja["numer"])
@@ -3216,6 +3161,98 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
       stary_item["user_id"] = dopasowany.id if dopasowany else None
       komunikat_wynik = f"[{numer}] - {nowa_osoba}"
 
+    elif typ == "zmiana_kadrowa_lista":
+      pozycje: list[dict] = list(akcja.get("pozycje", []))
+      wykonano_pozycji = 0
+      for poz in pozycje:
+        if not bool(poz.get("zmienia_odznake", True)):
+          continue
+        stary_nr = str(poz.get("stary_numer") or "").strip()
+        nowy_nr = str(poz.get("nowy_numer") or "").strip()
+        osoba_poz = str(poz.get("osoba") or "").strip()
+        uid_poz = poz.get("user_id")
+        stopien_key = str(poz.get("nowy_stopien_key") or "")
+        stopien_doc = next(
+            (s for s in STOPIE_HIERARCHIA if s["key"] == stopien_key), None
+        )
+
+        if stary_nr:
+          s_key, s_idx, s_item = _znajdz_wpis_po_numerze(
+              stan["wpisy"], stary_nr
+          )
+          osoba_do_wpisu = (
+              osoba_poz
+              or (str(s_item.get("osoba", "")).strip() if s_item else "")
+              or "Pracownik"
+          )
+          uid_do_wpisu = (
+              uid_poz
+              if uid_poz is not None
+              else (s_item.get("user_id") if s_item else None)
+          )
+          if s_key is not None and s_idx is not None:
+            stan["wpisy"][s_key].pop(s_idx)
+
+          if nowy_nr:
+            if stopien_doc:
+              doc_key = str(stopien_doc["badge_section_key"])
+              _znajdz_lub_utworz_range(
+                  stan,
+                  role_id=int(stopien_doc["role_id"]),
+                  nazwa=str(stopien_doc["nazwa"]),
+                  min_nr=stopien_doc.get("min_nr"),
+                  max_nr=stopien_doc.get("max_nr"),
+              )
+            else:
+              t_ranga, r_id_ranga, _ = odczytaj_range_manualnie(
+                  nowy_nr, interaction.guild
+              )
+              dop_key, _ = dopasuj_sekcje_po_widelkach(stan, nowy_nr)
+              doc_key = dop_key or _znajdz_lub_utworz_range(
+                  stan,
+                  role_id=r_id_ranga or 0,
+                  nazwa="" if r_id_ranga else t_ranga,
+              )
+
+            zaj_s, zaj_i, _ = _znajdz_wpis_po_numerze(
+                stan["wpisy"], nowy_nr
+            )
+            if zaj_s is not None and zaj_i is not None:
+              stan["wpisy"][zaj_s].pop(zaj_i)
+
+            stan["wpisy"].setdefault(doc_key, []).append({
+                "numer": nowy_nr,
+                "osoba": osoba_do_wpisu,
+                "user_id": uid_do_wpisu,
+            })
+            wykonano_pozycji += 1
+        elif nowy_nr and osoba_poz:
+          if stopien_doc:
+            doc_key = str(stopien_doc["badge_section_key"])
+            _znajdz_lub_utworz_range(
+                stan,
+                role_id=int(stopien_doc["role_id"]),
+                nazwa=str(stopien_doc["nazwa"]),
+                min_nr=stopien_doc.get("min_nr"),
+                max_nr=stopien_doc.get("max_nr"),
+            )
+          else:
+            dop_key, _ = dopasuj_sekcje_po_widelkach(stan, nowy_nr)
+            doc_key = dop_key or "r_1100855989256863764"
+
+          zaj_s, zaj_i, _ = _znajdz_wpis_po_numerze(stan["wpisy"], nowy_nr)
+          if zaj_s is not None and zaj_i is not None:
+            stan["wpisy"][zaj_s].pop(zaj_i)
+
+          stan["wpisy"].setdefault(doc_key, []).append({
+              "numer": nowy_nr,
+              "osoba": osoba_poz,
+              "user_id": uid_poz,
+          })
+          wykonano_pozycji += 1
+
+      komunikat_wynik = f"zaktualizowano {wykonano_pozycji} odznak na liście"
+
     elif typ == "awanse_grupowe":
       usuniecia_lista: list[str] = [str(x) for x in akcja.get("usuniecia", [])]
       zmiany_lista: list[list[str]] = akcja.get("zmiany", [])
@@ -3268,7 +3305,7 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
 
         stan["wpisy"][sec_key].pop(idx)
         stan["wpisy"].setdefault(docelowy_key, []).append({
-            "numer": nowy_numer,
+            "numer": nowy_nr,
             "osoba": osoba_wpisu,
             "user_id": uid_wpisu,
         })
@@ -3305,45 +3342,6 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
           f" dodano: {dodano_ok}"
           + (f" ({', '.join(uwagi[:5])})" if uwagi else "")
       )
-
-    elif typ in ("kadra_zmiana", "podsumowanie_kadrowe"):
-      pozycje: list[dict] = (
-          akcja.get("pozycje", []) if typ == "podsumowanie_kadrowe" else [akcja]
-      )
-      skroty: list[str] = []
-      for i, poz in enumerate(pozycje):
-        skrot, linia_aw = await zastosuj_zmiane_kadrowa_po_potwierdzeniu(
-            interaction.guild, stan, poz, interaction.user
-        )
-        skroty.append(skrot)
-        linie_awanse.append(linia_aw)
-        if i < len(pozycje) - 1:
-          await asyncio.sleep(0.4)
-
-      komunikat_wynik = "; ".join(skroty)
-
-      if linie_awanse:
-        tytul_embeda = (
-            "🔧 LSC 🔧 | OsloRP × NIEDZIELNE PODSUMOWANIE KADROWE"
-            if typ == "podsumowanie_kadrowe"
-            else "🔧 LSC 🔧 | OsloRP × AWANSE / DEGRADY"
-        )
-        kolor_aw = (
-            KOLOR_LSC_ZIELONY
-            if len(pozycje) == 1 and str(pozycje[0].get("typ")) == "awans"
-            else (
-                KOLOR_LSC_CZERWONY
-                if len(pozycje) == 1 and str(pozycje[0].get("typ")) == "degrad"
-                else KOLOR_LSC_NIEBIESKI
-            )
-        )
-        embed_aw = zbuduj_embed_zmiany_kadrowej(
-            tytul_embeda=tytul_embeda,
-            linie_awanse=linie_awanse,
-            zatwierdzil=interaction.user,
-            kolor=kolor_aw,
-        )
-        await wyslij_do_kanalu_awansow(interaction.guild, embed_aw)
 
     stan["oczekujace"].pop(msg_key, None)
     await zapisz_stan_odznak_async(stan)
@@ -3660,11 +3658,28 @@ async def awans_cmd(
     await interaction.followup.send(err, ephemeral=True)
     return
 
-  skrot_log, linia_awanse = await zastosuj_zmiane_kadrowa_po_potwierdzeniu(
-      interaction.guild, stan, payload, interaction.user
+  skrot_log, linia_awanse = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
+      interaction.guild, payload, interaction.user
   )
-  await zapisz_stan_odznak_async(stan)
-  await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  wyslano_potw = False
+  if payload.get("zmienia_odznake") and payload.get("nowy_numer"):
+    blok_odz = (
+        f"[{payload.get('stary_numer') or '-'}] → [{payload['nowy_numer']}]"
+        f" {payload['osoba']}"
+    )
+    wyslano_potw = await wyslij_oczekujaca_zmiane_odznaki(
+        interaction.guild,
+        stan,
+        tytul_akcji="AWANS — ZMIANA ODZNAKI",
+        blok_zmian=blok_odz,
+        wywolujacy=interaction.user,
+        akcja_payload={
+            "typ": "zmiana_kadrowa_lista",
+            "pozycje": [payload],
+        },
+        kolor=KOLOR_LSC_ZIELONY,
+    )
 
   embed_aw = zbuduj_embed_zmiany_kadrowej(
       tytul_embeda="🔧 LSC 🔧 | OsloRP × AWANSE / DEGRADY",
@@ -3685,9 +3700,14 @@ async def awans_cmd(
       "awans",
       f"`{linia_podgladu}` | `{skrot_log}`",
   )
+  info_odz = (
+      "• Wysłano potwierdzenie zmiany odznaki na `#odznaki`."
+      if wyslano_potw
+      else "• Odznaka bez zmian na liście."
+  )
   await interaction.followup.send(
-      f"✅ Wykonano: `{linia_podgladu}`\n• Zaktualizowano listę odznak,"
-      " rolę, nick, ticket oraz wysłano wpis na kanał awansów/degradów.",
+      f"✅ Wykonano: `{linia_podgladu}`\n• Zaktualizowano rolę, nick,"
+      f" ticket i kanał awansów/degradów.\n{info_odz}",
       ephemeral=True,
       allowed_mentions=discord.AllowedMentions.none(),
   )
@@ -3735,11 +3755,28 @@ async def degrad_cmd(
     await interaction.followup.send(err, ephemeral=True)
     return
 
-  skrot_log, linia_awanse = await zastosuj_zmiane_kadrowa_po_potwierdzeniu(
-      interaction.guild, stan, payload, interaction.user
+  skrot_log, linia_awanse = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
+      interaction.guild, payload, interaction.user
   )
-  await zapisz_stan_odznak_async(stan)
-  await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  wyslano_potw = False
+  if payload.get("zmienia_odznake") and payload.get("nowy_numer"):
+    blok_odz = (
+        f"[{payload.get('stary_numer') or '-'}] → [{payload['nowy_numer']}]"
+        f" {payload['osoba']}"
+    )
+    wyslano_potw = await wyslij_oczekujaca_zmiane_odznaki(
+        interaction.guild,
+        stan,
+        tytul_akcji="DEGRAD — ZMIANA ODZNAKI",
+        blok_zmian=blok_odz,
+        wywolujacy=interaction.user,
+        akcja_payload={
+            "typ": "zmiana_kadrowa_lista",
+            "pozycje": [payload],
+        },
+        kolor=KOLOR_LSC_CZERWONY,
+    )
 
   embed_aw = zbuduj_embed_zmiany_kadrowej(
       tytul_embeda="🔧 LSC 🔧 | OsloRP × AWANSE / DEGRADY",
@@ -3760,9 +3797,14 @@ async def degrad_cmd(
       "degrad",
       f"`{linia_podgladu}` | `{skrot_log}`",
   )
+  info_odz = (
+      "• Wysłano potwierdzenie zmiany odznaki na `#odznaki`."
+      if wyslano_potw
+      else "• Odznaka bez zmian na liście."
+  )
   await interaction.followup.send(
-      f"✅ Wykonano: `{linia_podgladu}`\n• Zaktualizowano listę odznak,"
-      " rolę, nick, ticket oraz wysłano wpis na kanał awansów/degradów.",
+      f"✅ Wykonano: `{linia_podgladu}`\n• Zaktualizowano rolę, nick,"
+      f" ticket i kanał awansów/degradów.\n{info_odz}",
       ephemeral=True,
       allowed_mentions=discord.AllowedMentions.none(),
   )
@@ -3908,10 +3950,13 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
 
   stan = await wczytaj_stan_odznak_async()
   wykluczone_numery: set[str] = set()
-  pozycje_do_potwierdzenia: list[dict] = []
-  linie_podgladu: list[str] = []
+  linie_awanse: list[str] = []
   loty_wykonane: list[str] = []
   bledy: list[str] = []
+  pozycje_do_odznak: list[dict] = []
+  linie_podgladu_odznak: list[str] = []
+  zmiany_kadrowe_liczba = 0
+  zmieniono_stan_odznak = False
 
   for raw_line in lista.splitlines():
     linia = raw_line.strip()
@@ -3948,13 +3993,16 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
       )
 
       for sec_key, wp_lista in list(stan.get("wpisy", {}).items()):
-        stan["wpisy"][sec_key] = [
+        nowa_wp = [
             w
             for w in wp_lista
             if w.get("user_id") != id_lot
             and _normalizuj_nazwe(str(w.get("osoba", "")))
             != _normalizuj_nazwe(nazwa_lot)
         ]
+        if len(nowa_wp) != len(wp_lista):
+          stan["wpisy"][sec_key] = nowa_wp
+          zmieniono_stan_odznak = True
 
       try:
         await czlonek_lot.kick(
@@ -3992,7 +4040,7 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
     osoba_zmiany = match_zmiana.group(2).strip()
     stopien_zmiany = match_zmiana.group(3).strip()
 
-    ok_p, err_p, payload_p, podglad_p = await _przygotuj_pozycje_kadrowa(
+    ok_p, err_p, payload_p, linia_pod = await _przygotuj_pozycje_kadrowa(
         guild=interaction.guild,
         stan=stan,
         typ=typ_zmiany,
@@ -4001,16 +4049,50 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
         powod=powod_linii,
         wykluczone_numery=wykluczone_numery,
     )
-    if not ok_p or not payload_p or not podglad_p:
+    if not ok_p or not payload_p:
       bledy.append(err_p or f"❌ Błąd w linii: `{linia}`")
       continue
 
-    pozycje_do_potwierdzenia.append(payload_p)
-    linie_podgladu.append(podglad_p)
+    _, linia_aw = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
+        interaction.guild, payload_p, interaction.user
+    )
+    linie_awanse.append(linia_aw)
+    zmiany_kadrowe_liczba += 1
+    if payload_p.get("zmienia_odznake") and payload_p.get("nowy_numer"):
+      pozycje_do_odznak.append(payload_p)
+      if linia_pod:
+        linie_podgladu_odznak.append(linia_pod)
+    await asyncio.sleep(0.35)
 
-  if loty_wykonane:
+  if zmieniono_stan_odznak:
     await zapisz_stan_odznak_async(stan)
     await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  wyslano_potw_odznak = False
+  if pozycje_do_odznak:
+    wyslano_potw_odznak = await wyslij_oczekujaca_zmiane_odznaki(
+        interaction.guild,
+        stan,
+        tytul_akcji="PODSUMOWANIE — ZMIANY ODZNAK",
+        blok_zmian="\n".join(linie_podgladu_odznak),
+        wywolujacy=interaction.user,
+        akcja_payload={
+            "typ": "zmiana_kadrowa_lista",
+            "pozycje": pozycje_do_odznak,
+        },
+        kolor=KOLOR_LSC_NIEBIESKI,
+    )
+
+  if linie_awanse:
+    embed_aw = zbuduj_embed_zmiany_kadrowej(
+        tytul_embeda="🔧 LSC 🔧 | OsloRP × NIEDZIELNE PODSUMOWANIE KADROWE",
+        linie_awanse=linie_awanse,
+        zatwierdzil=interaction.user,
+        kolor=KOLOR_LSC_NIEBIESKI,
+    )
+    await wyslij_do_kanalu_awansow(interaction.guild, embed_aw)
+
+  if loty_wykonane:
     embed_loty = discord.Embed(
         title="🔧 LSC 🔧 | OsloRP × LOTY / ZWOLNIENIA",
         description=(
@@ -4028,41 +4110,25 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
     embed_loty.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Awanse i Degrady")
     await wyslij_do_kanalu_awansow(interaction.guild, embed_loty)
 
-  if pozycje_do_potwierdzenia:
-    await wyslij_oczekujaca_zmiane_odznaki(
-        interaction.guild,
-        stan,
-        tytul_akcji="NIEDZIELNE PODSUMOWANIE — POTWIERDZENIE W GRZE",
-        blok_zmian="\n".join(linie_podgladu),
-        wywolujacy=interaction.user,
-        akcja_payload={
-            "typ": "podsumowanie_kadrowe",
-            "pozycje": pozycje_do_potwierdzenia,
-        },
-        kolor=KOLOR_LSC_ZLOTO,
-    )
-  elif loty_wykonane:
-    await zapisz_stan_odznak_async(stan)
-
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
       "podsumowanie",
       (
-          f"Do potwierdzenia w grze: `{len(pozycje_do_potwierdzenia)}` |"
-          f" Loty: `{len(loty_wykonane)}` | Błędy: `{len(bledy)}`"
+          f"Zmiany kadrowe: `{zmiany_kadrowe_liczba}` | Loty:"
+          f" `{len(loty_wykonane)}` | Potwierdzenie odznak:"
+          f" `{wyslano_potw_odznak}` | Błędy: `{len(bledy)}`"
       ),
   )
 
   raport_txt = (
-      f"✅ Przygotowano **{len(pozycje_do_potwierdzenia)}** zmian do"
-      f" potwierdzenia w grze oraz wykonano **{len(loty_wykonane)}** lotów."
+      f"✅ Wykonano **{zmiany_kadrowe_liczba}** zmian kadrowych oraz"
+      f" **{len(loty_wykonane)}** lotów."
   )
-  if pozycje_do_potwierdzenia:
+  if wyslano_potw_odznak:
     raport_txt += (
-        "\n⏳ Po kliknięciu **Potwierdź zmianę w grze** na kanale odznak bot"
-        " zaktualizuje odznaki, role, nicki, tickety i wyśle podsumowanie"
-        " na kanał awansów/degradów."
+        f"\n• Wysłano potwierdzenie zmian odznak ({len(pozycje_do_odznak)})"
+        " na `#odznaki`."
     )
   if bledy:
     raport_txt += "\n\n" + "\n".join(bledy)
