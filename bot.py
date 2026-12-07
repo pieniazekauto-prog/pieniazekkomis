@@ -1058,13 +1058,16 @@ class CofnijMinusModal(discord.ui.Modal, title="Cofnięcie minusa — LSC"):
       )
       if ok:
         wyniki.append(
-            f"• {format_ping_i_nick(member)} — **{status}** (obecnie `{nowa_etykieta}`)"
+            f"• {format_ping_i_nick(member)} — **{status}** (obecnie"
+            f" `{nowa_etykieta}`)"
         )
       else:
         wyniki.append(f"• {format_ping_i_nick(member)} — {status}")
 
     self.button_ref.disabled = True
-    self.button_ref.label = f"Cofnięto minus ({interaction.user.display_name[:16]})"
+    self.button_ref.label = (
+        f"Cofnięto minus ({interaction.user.display_name[:16]})"
+    )
 
     if self.message_ref and self.message_ref.embeds:
       embed = self.message_ref.embeds[0].copy()
@@ -1128,7 +1131,11 @@ class CofnijMinusView(discord.ui.View):
       return
 
     ids_do_cofniecia = list(self.target_ids)
-    if not ids_do_cofniecia and interaction.message and interaction.message.embeds:
+    if (
+        not ids_do_cofniecia
+        and interaction.message
+        and interaction.message.embeds
+    ):
       tekst_embeda = interaction.message.embeds[0].description or ""
       sekcja_pracownikow = tekst_embeda.split("📋 **DODATKOWE INFORMACJE**")[0]
       for raw_id in re.findall(r"<@!?(\d{15,22})>", sekcja_pracownikow):
@@ -1798,7 +1805,8 @@ class PanelRaportuTicketuView(discord.ui.View):
       dopisek_autor = f" | Autor ID: {autor_id}" if autor_id else ""
       embed.set_footer(
           text=(
-              f"OSLORP • LSC • Przejął: {interaction.user.display_name}{dopisek_autor}"
+              "OSLORP • LSC • Przejął:"
+              f" {interaction.user.display_name}{dopisek_autor}"
           )
       )
       wymus_max_szerokosc_embeda(embed)
@@ -1873,7 +1881,8 @@ class PanelAkcjiTicketuView(discord.ui.View):
       dopisek_autor = f" | Autor ID: {autor_id}" if autor_id else ""
       embed.set_footer(
           text=(
-              f"OSLORP • LSC • Przejął: {interaction.user.display_name}{dopisek_autor}"
+              "OSLORP • LSC • Przejął:"
+              f" {interaction.user.display_name}{dopisek_autor}"
           )
       )
       wymus_max_szerokosc_embeda(embed)
@@ -2243,6 +2252,72 @@ def wykryj_obecny_stopien_czlonka(member: discord.Member | None) -> dict | None:
   return None
 
 
+def pobierz_sasiedni_stopien(
+    obecny_stopien: dict | None, kierunek: int
+) -> dict | None:
+  """
+  Zwraca stopień o 1 wyżej (kierunek = +1) lub o 1 niżej (kierunek = -1)
+  względem obecnego stopnia w STOPIE_HIERARCHIA (indeks 0 = Szef, koniec = Praktykant).
+  Jeśli pracownik nie ma żadnej roli stopnia:
+  - przy awansie (+1) dostaje najniższy stopień (Praktykant),
+  - przy degradzie (-1) zwraca None.
+  """
+  if obecny_stopien is None:
+    return STOPIE_HIERARCHIA[-1] if kierunek > 0 else None
+
+  idx = next(
+      (
+          i
+          for i, s in enumerate(STOPIE_HIERARCHIA)
+          if s["key"] == obecny_stopien["key"]
+      ),
+      None,
+  )
+  if idx is None:
+    return None
+
+  nowy_idx = idx - kierunek
+  if nowy_idx < 0 or nowy_idx >= len(STOPIE_HIERARCHIA):
+    return None
+  return STOPIE_HIERARCHIA[nowy_idx]
+
+
+def parsuj_sekcje_podsumowania(tekst: str) -> list[tuple[str, str]]:
+  """
+  Dzieli wejście typu:
+  '|awans| @ping @ping |degrad| @ping |lota| @ping @ping'
+  (obsługuje też literówki typu '|awans}' oraz podział na wiele linii)
+  na listę krotek [(typ_sekcji, tresc_sekcji), ...].
+  """
+  wzorzec = re.compile(
+      r"\|\s*(awans|degrad|lota|loty|lot|zwolnienia|zwolnienie)\s*[\|\}]",
+      flags=re.IGNORECASE,
+  )
+  dopasowania = list(wzorzec.finditer(tekst))
+  if not dopasowania:
+    return []
+
+  sekcje: list[tuple[str, str]] = []
+  for i, match in enumerate(dopasowania):
+    raw_typ = match.group(1).lower()
+    if raw_typ == "awans":
+      typ = "awans"
+    elif raw_typ == "degrad":
+      typ = "degrad"
+    else:
+      typ = "lota"
+
+    start = match.end()
+    end = (
+        dopasowania[i + 1].start() if i + 1 < len(dopasowania) else len(tekst)
+    )
+    tresc = tekst[start:end].strip()
+    if tresc:
+      sekcje.append((typ, tresc))
+
+  return sekcje
+
+
 def znajdz_osobe_na_dc(
     guild: discord.Guild | None, nazwa_osoby: str
 ) -> discord.Member | None:
@@ -2250,7 +2325,9 @@ def znajdz_osobe_na_dc(
   if not guild or not nazwa_osoby.strip():
     return None
 
-  bez_prefiksu_nr = re.sub(r"^\s*\[?\d+\]?\s*[-–—]?\s*", "", nazwa_osoby.strip())
+  bez_prefiksu_nr = re.sub(
+      r"^\s*\[?\d+\]?\s*[-–—]?\s*", "", nazwa_osoby.strip()
+  )
   cel = _normalizuj_nazwe(bez_prefiksu_nr or nazwa_osoby)
   if not cel:
     return None
@@ -3319,7 +3396,9 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
           })
           wykonano_pozycji += 1
 
-      komunikat_wynik = f"zaktualizowano {wykonano_pozycji} odznak na liście"
+      komunikat_wynik = (
+          f"zaktualizowano {wykonano_pozycji} odznak na liście"
+      )
 
     elif typ == "awanse_grupowe":
       usuniecia_lista: list[str] = [str(x) for x in akcja.get("usuniecia", [])]
@@ -3994,12 +4073,14 @@ async def zwolnienie_cmd(
 
 @bot.tree.command(
     name="podsumowanie",
-    description="[Zarząd] Niedzielne podsumowanie: masowe awanse, degrady i loty",
+    description=(
+        "[Zarząd] Podsumowanie: |awans| @pingi |degrad| @pingi |lota| @pingi"
+    ),
 )
 @app_commands.describe(
     lista=(
-        "Każda linia: 'awans @osoba -> Stopień | powód', 'degrad @osoba ->"
-        " Stopień | powód' lub 'lot @osoba | powód'"
+        "Wpisz np.: |awans| @osoba1 @osoba2 |degrad| @osoba3 |lota| @osoba4"
+        " @osoba5"
     ),
 )
 async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
@@ -4012,6 +4093,15 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
     )
     return
   if not interaction.guild:
+    return
+
+  sekcje = parsuj_sekcje_podsumowania(lista)
+  if not sekcje:
+    await interaction.response.send_message(
+        "❌ Nie wykryto sekcji! Użyj formatu:\n"
+        "`|awans| @osoba1 @osoba2 |degrad| @osoba3 |lota| @osoba4 @osoba5`",
+        ephemeral=True,
+    )
     return
 
   await interaction.response.defer(ephemeral=True)
@@ -4027,113 +4117,107 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
   zmiany_kadrowe_liczba = 0
   zmieniono_stan_odznak = False
 
-  for raw_line in lista.splitlines():
-    linia = raw_line.strip()
-    if not linia:
+  for typ_sekcji, tresc_sekcji in sekcje:
+    members = wyodrebnij_wielu_czlonkow(tresc_sekcji, interaction.guild)
+    if not members:
+      bledy.append(
+          f"⚠️ Nie znaleziono żadnych osób w sekcji `|{typ_sekcji}|`:"
+          f" `{tresc_sekcji[:60]}`"
+      )
       continue
 
-    czesc_glowna, powod_linii = (
-        linia.split("|", 1)
-        if "|" in linia
-        else (linia, "Podsumowanie niedzielne")
-    )
-    czesc_glowna = czesc_glowna.strip()
-    powod_linii = czysta_wartosc_kodu(powod_linii)
+    if typ_sekcji == "lota":
+      for czlonek_lot in members:
+        nazwa_lot = czlonek_lot.display_name
+        id_lot = czlonek_lot.id
+        ticket_lot = await znajdz_ticket_pracownika(
+            interaction.guild, czlonek_lot, nazwa_lot
+        )
 
-    match_lot = re.match(
-        r"^(?:lot|wylot|zwolnienie|out)\s+(.+)$",
-        czesc_glowna,
-        flags=re.IGNORECASE,
-    )
-    if match_lot:
-      osoba_lot_txt = match_lot.group(1).strip()
-      members_lot = wyodrebnij_wielu_czlonkow(osoba_lot_txt, interaction.guild)
-      czlonek_lot = members_lot[0] if members_lot else znajdz_osobe_na_dc(
-          interaction.guild, osoba_lot_txt
-      )
-      if not czlonek_lot:
-        bledy.append(f"❌ Nie znaleziono na DC przy locie: `{osoba_lot_txt}`")
+        # 1. Usunięcie z listy odznak
+        for sec_key, wp_lista in list(stan.get("wpisy", {}).items()):
+          nowa_wp = [
+              w
+              for w in wp_lista
+              if w.get("user_id") != id_lot
+              and _normalizuj_nazwe(str(w.get("osoba", "")))
+              != _normalizuj_nazwe(nazwa_lot)
+          ]
+          if len(nowa_wp) != len(wp_lista):
+            stan["wpisy"][sec_key] = nowa_wp
+            zmieniono_stan_odznak = True
+
+        # 2. Usunięcie ticketu pracownika
+        if ticket_lot:
+          try:
+            await ticket_lot.delete(
+                reason=f"Lota ({nazwa_lot}) — podsumowanie"
+            )
+            await asyncio.sleep(0.35)
+          except Exception:
+            bledy.append(
+                f"⚠️ Nie udało się usunąć ticketu dla **{nazwa_lot}**"
+            )
+
+        # 3. Wyrzucenie z Discorda
+        try:
+          await czlonek_lot.kick(
+              reason=(
+                  f"Podsumowanie LSC (lota) — {interaction.user.display_name}"
+              )
+          )
+          loty_wykonane.append(
+              f"🚪 **LOTA** · **{nazwa_lot}** (`{id_lot}`) | Powód:"
+              " *Podsumowanie niedzielne*"
+          )
+        except discord.Forbidden:
+          bledy.append(
+              f"⚠️ Brak uprawnień bota do wyrzucenia **{nazwa_lot}** z DC"
+          )
+      continue
+
+    # Obsługa sekcji |awans| oraz |degrad|
+    kierunek = 1 if typ_sekcji == "awans" else -1
+    for member in members:
+      obecny_stopien = wykryj_obecny_stopien_czlonka(member)
+      docelowy_stopien = pobierz_sasiedni_stopien(obecny_stopien, kierunek)
+
+      if not docelowy_stopien:
+        obecna_nazwa = (
+            obecny_stopien["nazwa"] if obecny_stopien else "Brak roli stopnia"
+        )
+        kierunek_txt = "wyżej" if kierunek > 0 else "niżej"
+        bledy.append(
+            f"⚠️ **{member.display_name}** ({obecna_nazwa}) — brak stopnia"
+            f" {kierunek_txt} w hierarchii."
+        )
         continue
 
-      nazwa_lot = czlonek_lot.display_name
-      id_lot = czlonek_lot.id
-      ticket_lot = await znajdz_ticket_pracownika(
-          interaction.guild, czlonek_lot, nazwa_lot
+      ok_p, err_p, payload_p, linia_pod = await _przygotuj_pozycje_kadrowa(
+          guild=interaction.guild,
+          stan=stan,
+          typ=typ_sekcji,
+          osoba_tekst=str(member.id),
+          docelowy_stopien_tekst=str(docelowy_stopien["nazwa"]),
+          powod="Podsumowanie niedzielne",
+          wykluczone_numery=wykluczone_numery,
       )
+      if not ok_p or not payload_p:
+        bledy.append(err_p or f"❌ Błąd przy osobie **{member.display_name}**")
+        continue
 
-      for sec_key, wp_lista in list(stan.get("wpisy", {}).items()):
-        nowa_wp = [
-            w
-            for w in wp_lista
-            if w.get("user_id") != id_lot
-            and _normalizuj_nazwe(str(w.get("osoba", "")))
-            != _normalizuj_nazwe(nazwa_lot)
-        ]
-        if len(nowa_wp) != len(wp_lista):
-          stan["wpisy"][sec_key] = nowa_wp
-          zmieniono_stan_odznak = True
-
-      try:
-        await czlonek_lot.kick(
-            reason=(
-                f"Niedzielny lot ({powod_linii}) —"
-                f" {interaction.user.display_name}"
-            )
-        )
-        loty_wykonane.append(
-            f"🚪 **LOT** · **{nazwa_lot}** | Powód: *{powod_linii}*"
-        )
-      except discord.Forbidden:
-        bledy.append(f"⚠️ Brak uprawnień do wyrzucenia `{nazwa_lot}`")
-
-      if ticket_lot:
-        try:
-          await ticket_lot.delete(
-              reason=f"Lot {nazwa_lot} — podsumowanie"
-          )
-          await asyncio.sleep(0.4)
-        except Exception:
-          pass
-      continue
-
-    match_zmiana = re.match(
-        r"^(awans|degrad)\s+(.+?)\s*(?:→|->|=>|na)\s*(.+)$",
-        czesc_glowna,
-        flags=re.IGNORECASE,
-    )
-    if not match_zmiana:
-      bledy.append(f"❌ Niepoprawny format linii: `{linia}`")
-      continue
-
-    typ_zmiany = match_zmiana.group(1).strip().lower()
-    osoba_zmiany = match_zmiana.group(2).strip()
-    stopien_zmiany = match_zmiana.group(3).strip()
-
-    ok_p, err_p, payload_p, linia_pod = await _przygotuj_pozycje_kadrowa(
-        guild=interaction.guild,
-        stan=stan,
-        typ=typ_zmiany,
-        osoba_tekst=osoba_zmiany,
-        docelowy_stopien_tekst=stopien_zmiany,
-        powod=powod_linii,
-        wykluczone_numery=wykluczone_numery,
-    )
-    if not ok_p or not payload_p:
-      bledy.append(err_p or f"❌ Błąd w linii: `{linia}`")
-      continue
-
-    _, linia_aw = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
-        interaction.guild, payload_p, interaction.user
-    )
-    linie_awanse.append(linia_aw)
-    zmiany_kadrowe_liczba += 1
-    if payload_p.get("user_id"):
-      pingowane_id.append(int(payload_p["user_id"]))
-    if payload_p.get("zmienia_odznake") and payload_p.get("nowy_numer"):
-      pozycje_do_odznak.append(payload_p)
-      if linia_pod:
-        linie_podgladu_odznak.append(linia_pod)
-    await asyncio.sleep(0.35)
+      _, linia_aw = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
+          interaction.guild, payload_p, interaction.user
+      )
+      linie_awanse.append(linia_aw)
+      zmiany_kadrowe_liczba += 1
+      if payload_p.get("user_id"):
+        pingowane_id.append(int(payload_p["user_id"]))
+      if payload_p.get("zmienia_odznake") and payload_p.get("nowy_numer"):
+        pozycje_do_odznak.append(payload_p)
+        if linia_pod:
+          linie_podgladu_odznak.append(linia_pod)
+      await asyncio.sleep(0.35)
 
   if zmieniono_stan_odznak:
     await zapisz_stan_odznak_async(stan)
@@ -4244,7 +4328,8 @@ async def plus_cmd(
     obecny_stan = sprawdz_obecny_poziom_plusa(osoba)
     if obecny_stan >= 20:
       await interaction.response.send_message(
-          f"⚠️ Nie wysłano wniosku dla {osoba_info}: **Limit 20/20 plusów osiągnięty** (`20/20`).",
+          f"⚠️ Nie wysłano wniosku dla {osoba_info}: **Limit 20/20 plusów"
+          " osiągnięty** (`20/20`).",
           ephemeral=True,
       )
       return
@@ -4254,7 +4339,8 @@ async def plus_cmd(
         f"{LINIA_SZEROKA}\n"
         f"🪪 · **Pracownik:** {osoba_info}\n"
         "➕ · **Wnioskowane Plusy:** `1`\n"
-        f"⭐ · **Aktualny Stan Plusów:** `{obecny_stan}/20` → `{obecny_stan + 1}/20`\n"
+        f"⭐ · **Aktualny Stan Plusów:** `{obecny_stan}/20` →"
+        f" `{obecny_stan + 1}/20`\n"
         f"📝 · **Powód Nadania:** **{powod_czysty}**\n"
         "⏳ · **Status:** **Oczekuje na zatwierdzenie Zarządu**\n\n"
         "📋 **DODATKOWE INFORMACJE**\n"
@@ -4279,10 +4365,12 @@ async def plus_cmd(
         interaction.guild,
         interaction.user,
         "plus (oczekuje na Zarząd)",
-        f"Osoba: {osoba_info} | Aktualny stan: `{obecny_stan}/20` | Powód: `{powod_czysty}`",
+        f"Osoba: {osoba_info} | Aktualny stan: `{obecny_stan}/20` | Powód:"
+        f" `{powod_czysty}`",
     )
     await interaction.response.send_message(
-        f"⏳ Wysłano propozycję +1 plusa dla {osoba_info} — **czeka na potwierdzenie Zarządu**.",
+        f"⏳ Wysłano propozycję +1 plusa dla {osoba_info} — **czeka na"
+        " potwierdzenie Zarządu**.",
         ephemeral=True,
     )
     return
@@ -4293,7 +4381,8 @@ async def plus_cmd(
 
   if not ok:
     await interaction.response.send_message(
-        f"⚠️ Nie przyznano plusa dla {osoba_info}: **{status}** (`{stan}/20`).",
+        f"⚠️ Nie przyznano plusa dla {osoba_info}: **{status}**"
+        f" (`{stan}/20`).",
         ephemeral=True,
     )
     return
@@ -4334,7 +4423,9 @@ async def plus_cmd(
 
 @bot.tree.command(
     name="plusy",
-    description="[Kadra LSC] Nadaj +1 plusa wielu osobom naraz (dla Inż. wymaga Zarządu)",
+    description=(
+        "[Kadra LSC] Nadaj +1 plusa wielu osobom naraz (dla Inż. wymaga Zarządu)"
+    ),
 )
 @app_commands.describe(
     osoby="Wklej pingi lub ID osób, np. @osoba1 @osoba2 @osoba3",
@@ -4426,7 +4517,8 @@ async def plusy_cmd(
         "\n⚠️ Pominięto:\n" + "\n".join(pominieti) if pominieti else ""
     )
     await interaction.response.send_message(
-        f"⏳ Wysłano wniosek o plusy dla **{len(kandydaci)}** osób — **czeka na potwierdzenie Zarządu**.{info_dod}",
+        f"⏳ Wysłano wniosek o plusy dla **{len(kandydaci)}** osób — **czeka"
+        f" na potwierdzenie Zarządu**.{info_dod}",
         ephemeral=True,
     )
     return
@@ -4676,7 +4768,9 @@ async def minusy_cmd(
 
 @bot.tree.command(
     name="pochwala",
-    description="[Kadra LSC] Nadaj pochwałę (1/2 lub 2/2; przy 2/2 przyznaje +1 plusa)",
+    description=(
+        "[Kadra LSC] Nadaj pochwałę (1/2 lub 2/2; przy 2/2 przyznaje +1 plusa)"
+    ),
 )
 @app_commands.describe(
     osoba="Pracownik, któremu nadajesz pochwałę",
@@ -5078,11 +5172,16 @@ async def odznaka_cmd(
 
 @bot.tree.command(
     name="zmiendane",
-    description="[Zarząd] Ustaw nowe dane / osobę przy wybranej odznace, np. 184 James Carter",
+    description=(
+        "[Zarząd] Ustaw nowe dane / osobę przy wybranej odznace, np. 184 James"
+        " Carter"
+    ),
 )
 @app_commands.describe(
     odznaka="Numer odznaki, np. 184",
-    nowa_osoba="Nowe imię i nazwisko przypisane do odznaki, np. James Carter",
+    nowa_osoba=(
+        "Nowe imię i nazwisko przypisane do odznaki, np. James Carter"
+    ),
 )
 async def zmien_dane_cmd(
     interaction: discord.Interaction,
@@ -5155,10 +5254,15 @@ async def zmien_dane_cmd(
 
 @bot.tree.command(
     name="odznakiall",
-    description="[Zarząd] Grupowy import cotygodniowych awansów, usunięć i dodań odznak",
+    description=(
+        "[Zarząd] Grupowy import cotygodniowych awansów, usunięć i dodań odznak"
+    ),
 )
 @app_commands.describe(
-    zmiany="Wklej blok zmian, np. '-153', '161 na 100', '[32] → [52]', '+161 Nate Nevada'",
+    zmiany=(
+        "Wklej blok zmian, np. '-153', '161 na 100', '[32] → [52]', '+161 Nate"
+        " Nevada'"
+    ),
 )
 async def odznakiall_cmd(interaction: discord.Interaction, zmiany: str):
   if not czy_zarzad(interaction.user) or not isinstance(
@@ -5229,11 +5333,16 @@ async def odznakiall_cmd(interaction: discord.Interaction, zmiany: str):
 
 @bot.tree.command(
     name="odznaka_import_pelny",
-    description="[Zarząd] Importuj całą listę z automatycznym przypisaniem ról bez zakresów",
+    description=(
+        "[Zarząd] Importuj całą listę z automatycznym przypisaniem ról bez"
+        " zakresów"
+    ),
 )
 @app_commands.describe(
     lista="Wklej całą listę z wpisami [numer] - Osoba",
-    nadpisz="Czy wyczyścić poprzednią listę przed importem (domyślnie: True)",
+    nadpisz=(
+        "Czy wyczyścić poprzednią listę przed importem (domyślnie: True)"
+    ),
 )
 async def odznaka_import_pelny_cmd(
     interaction: discord.Interaction,
