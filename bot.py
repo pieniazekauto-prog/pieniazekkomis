@@ -334,11 +334,11 @@ ROLE_PLUSOW: list[tuple[int, int]] = [
     (20, 1574055767743668384),
 ]
 
-# Role minusów (-1/3 .. -3/3)
+# Role minusów (1/3 .. 3/3)
 ROLE_MINUSOW: list[tuple[int, str, int]] = [
-    (1, "-1/3", 1112439531505987665),
-    (2, "-2/3", 1112439530499362876),
-    (3, "-3/3", 1112439529538863245),
+    (1, "1/3", 1112439531505987665),
+    (2, "2/3", 1112439530499362876),
+    (3, "3/3", 1112439529538863245),
 ]
 
 # Role pochwał (1/2, 2/2)
@@ -420,6 +420,15 @@ def zbuduj_pingi_pracownikow(members: list[discord.Member]) -> str | None:
   pingi: list[str] = []
   for m in members:
     wzmianka = m.mention
+    if wzmianka not in pingi:
+      pingi.append(wzmianka)
+  return " ".join(pingi) if pingi else None
+
+
+def zbuduj_pingi_z_id(user_ids: list[int]) -> str | None:
+  pingi: list[str] = []
+  for uid in user_ids:
+    wzmianka = f"<@{uid}>"
     if wzmianka not in pingi:
       pingi.append(wzmianka)
   return " ".join(pingi) if pingi else None
@@ -615,8 +624,8 @@ async def nadaj_kolejny_minus_pracownikowi(
     return (
         False,
         3,
-        "-3/3",
-        "Pracownik posiada już maksymalny próg -3/3 minusów",
+        "3/3",
+        "Pracownik posiada już maksymalny próg 3/3 minusów",
     )
 
   nowy_poziom = obecny_poziom + 1
@@ -678,7 +687,7 @@ async def cofnij_minus_pracownikowi(
     return False, 0, "0/3", "Pracownik nie posiada żadnego minusa"
 
   nowy_poziom = obecny_poziom - 1
-  nowa_etykieta = "0/3" if nowy_poziom == 0 else f"-{nowy_poziom}/3"
+  nowa_etykieta = "0/3" if nowy_poziom == 0 else f"{nowy_poziom}/3"
   nowa_rola: discord.Role | None = None
   if nowy_poziom > 0:
     nowa_rola_id = next(
@@ -689,7 +698,7 @@ async def cofnij_minus_pracownikowi(
       return (
           False,
           obecny_poziom,
-          f"-{obecny_poziom}/3",
+          f"{obecny_poziom}/3",
           f"Brak roli dla {nowa_etykieta} na serwerze",
       )
 
@@ -715,7 +724,7 @@ async def cofnij_minus_pracownikowi(
     return (
         False,
         obecny_poziom,
-        f"-{obecny_poziom}/3",
+        f"{obecny_poziom}/3",
         "Brak uprawnień bota do zmiany ról",
     )
 
@@ -1002,6 +1011,98 @@ class PotwierdzPlusInzView(discord.ui.View):
     )
 
 
+class CofnijMinusModal(discord.ui.Modal, title="Cofnięcie minusa — LSC"):
+  powod_cofniecia = discord.ui.TextInput(
+      label="Powód cofnięcia minusa",
+      placeholder="np. Poprawa aktywności / pomyłka przy nadaniu",
+      required=False,
+      default="Cofnięcie minusa",
+      max_length=250,
+  )
+
+  def __init__(
+      self,
+      view_ref: "CofnijMinusView",
+      button_ref: discord.ui.Button,
+      message_ref: discord.Message | None,
+      target_ids: list[int],
+  ):
+    super().__init__()
+    self.view_ref = view_ref
+    self.button_ref = button_ref
+    self.message_ref = message_ref
+    self.target_ids = target_ids
+
+  async def on_submit(self, interaction: discord.Interaction):
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+      return
+
+    powod_czysty = czysta_wartosc_kodu(
+        self.powod_cofniecia.value.strip() or "Cofnięcie minusa"
+    )
+    wyniki: list[str] = []
+
+    for uid in self.target_ids:
+      member = interaction.guild.get_member(uid)
+      if not member:
+        try:
+          member = await interaction.guild.fetch_member(uid)
+        except discord.NotFound:
+          member = None
+      if not member:
+        wyniki.append(f"• ID `{uid}` — brak na serwerze")
+        continue
+
+      ok, _, nowa_etykieta, status = await cofnij_minus_pracownikowi(
+          interaction.guild, member, interaction.user
+      )
+      if ok:
+        wyniki.append(
+            f"• {format_ping_i_nick(member)} — **{status}** (obecnie `{nowa_etykieta}`)"
+        )
+      else:
+        wyniki.append(f"• {format_ping_i_nick(member)} — {status}")
+
+    self.button_ref.disabled = True
+    self.button_ref.label = f"Cofnięto minus ({interaction.user.display_name[:16]})"
+
+    if self.message_ref and self.message_ref.embeds:
+      embed = self.message_ref.embeds[0].copy()
+      opis = embed.description or ""
+      dopisek = (
+          f"\n↩️ · **Cofnął minus:** {format_tylko_ping(interaction.user)}"
+          f" | **Powód:** *{powod_czysty}*"
+      )
+      stopka_max = f"\n{LINIA_SZEROKA}\n{MAX_SZEROKOSC_SPACER}"
+      if stopka_max in opis:
+        opis = opis.replace(stopka_max, f"{dopisek}{stopka_max}")
+      else:
+        opis = f"{opis}{dopisek}"
+      embed.description = opis
+      wymus_max_szerokosc_embeda(embed)
+      try:
+        await self.message_ref.edit(embed=embed, view=self.view_ref)
+      except Exception:
+        pass
+    elif self.message_ref:
+      try:
+        await self.message_ref.edit(view=self.view_ref)
+      except Exception:
+        pass
+
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "przycisk: cofnij_minus",
+        f"Powód: `{powod_czysty}` | " + "; ".join(wyniki),
+    )
+    await interaction.response.send_message(
+        f"✅ Wynik cofnięcia minusa (**Powód:** *{powod_czysty}*):\n"
+        + "\n".join(wyniki),
+        ephemeral=True,
+    )
+
+
 class CofnijMinusView(discord.ui.View):
 
   def __init__(self, target_ids: list[int] | None = None):
@@ -1026,11 +1127,10 @@ class CofnijMinusView(discord.ui.View):
     if not interaction.guild or not isinstance(interaction.user, discord.Member):
       return
 
-    ids_do_cofniecia = self.target_ids
+    ids_do_cofniecia = list(self.target_ids)
     if not ids_do_cofniecia and interaction.message and interaction.message.embeds:
       tekst_embeda = interaction.message.embeds[0].description or ""
       sekcja_pracownikow = tekst_embeda.split("📋 **DODATKOWE INFORMACJE**")[0]
-      ids_do_cofniecia = []
       for raw_id in re.findall(r"<@!?(\d{15,22})>", sekcja_pracownikow):
         uid = int(raw_id)
         if uid not in ids_do_cofniecia:
@@ -1043,45 +1143,13 @@ class CofnijMinusView(discord.ui.View):
       )
       return
 
-    wyniki: list[str] = []
-    for uid in ids_do_cofniecia:
-      member = interaction.guild.get_member(uid)
-      if not member:
-        try:
-          member = await interaction.guild.fetch_member(uid)
-        except discord.NotFound:
-          member = None
-      if not member:
-        wyniki.append(f"• ID `{uid}` — brak na serwerze")
-        continue
-
-      ok, _, nowa_etykieta, status = await cofnij_minus_pracownikowi(
-          interaction.guild, member, interaction.user
-      )
-      if ok:
-        wyniki.append(
-            f"• {format_ping_i_nick(member)} — **{status}** (obecnie `{nowa_etykieta}`)"
+    await interaction.response.send_modal(
+        CofnijMinusModal(
+            view_ref=self,
+            button_ref=button,
+            message_ref=interaction.message,
+            target_ids=ids_do_cofniecia,
         )
-      else:
-        wyniki.append(f"• {format_ping_i_nick(member)} — {status}")
-
-    button.disabled = True
-    button.label = f"Cofnięto minus ({interaction.user.display_name[:16]})"
-    if interaction.message:
-      try:
-        await interaction.message.edit(view=self)
-      except Exception:
-        pass
-
-    await wyslij_log_komendy(
-        interaction.guild,
-        interaction.user,
-        "przycisk: cofnij_minus",
-        "Cofnięto minus dla: " + "; ".join(wyniki),
-    )
-    await interaction.response.send_message(
-        "✅ Wynik cofnięcia minusa:\n" + "\n".join(wyniki),
-        ephemeral=True,
     )
 
 
@@ -3955,6 +4023,7 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
   bledy: list[str] = []
   pozycje_do_odznak: list[dict] = []
   linie_podgladu_odznak: list[str] = []
+  pingowane_id: list[int] = []
   zmiany_kadrowe_liczba = 0
   zmieniono_stan_odznak = False
 
@@ -4058,6 +4127,8 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
     )
     linie_awanse.append(linia_aw)
     zmiany_kadrowe_liczba += 1
+    if payload_p.get("user_id"):
+      pingowane_id.append(int(payload_p["user_id"]))
     if payload_p.get("zmienia_odznake") and payload_p.get("nowy_numer"):
       pozycje_do_odznak.append(payload_p)
       if linia_pod:
@@ -4090,7 +4161,12 @@ async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
         zatwierdzil=interaction.user,
         kolor=KOLOR_LSC_NIEBIESKI,
     )
-    await wyslij_do_kanalu_awansow(interaction.guild, embed_aw)
+    ghost_ping_podsumowanie = zbuduj_pingi_z_id(pingowane_id)
+    await wyslij_do_kanalu_awansow(
+        interaction.guild,
+        embed_aw,
+        ghost_ping_content=ghost_ping_podsumowanie,
+    )
 
   if loty_wykonane:
     embed_loty = discord.Embed(
@@ -4422,7 +4498,7 @@ async def plusy_cmd(
 
 @bot.tree.command(
     name="minus",
-    description="[Kadra LSC] Nadaj kolejny próg minusa (-1/3, -2/3, -3/3)",
+    description="[Kadra LSC] Nadaj kolejny próg minusa (1/3, 2/3, 3/3)",
 )
 @app_commands.describe(
     osoba="Pracownik, któremu nadajesz minusa",
@@ -4454,7 +4530,7 @@ async def minus_cmd(
     return
 
   uwaga_degrad = (
-      "\n🚨 · **UWAGA:** Pracownik osiągnął **`-3/3`** minusów — **wymagana"
+      "\n🚨 · **UWAGA:** Pracownik osiągnął **`3/3`** minusów — **wymagana"
       " degradacja**!"
       if poziom == 3
       else ""
@@ -4536,7 +4612,7 @@ async def minusy_cmd(
     if ok:
       przyznani_members.append(m)
       przyznane_id.append(m.id)
-      dopisek_3 = " — **DEGRAD (`-3/3`)!**" if poziom == 3 else ""
+      dopisek_3 = " — **DEGRAD (`3/3`)!**" if poziom == 3 else ""
       if poziom == 3:
         ma_trzy_minusy = True
       przyznani.append(
@@ -4553,7 +4629,7 @@ async def minusy_cmd(
     return
 
   uwaga_degrad = (
-      "\n🚨 · **UWAGA:** Wśród oznaczonych są osoby z **`-3/3`** minusów —"
+      "\n🚨 · **UWAGA:** Wśród oznaczonych są osoby z **`3/3`** minusów —"
       " **należy nadać degradację**!"
       if ma_trzy_minusy
       else ""
