@@ -1,11 +1,14 @@
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
 from threading import Thread
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -33,7 +36,7 @@ def keep_alive():
 
 
 # ==============================================================================
-# 2. KONFIGURACJA LSC (OSLORP)
+# 2. KONFIGURACJA LSC (OSLORP) + SUPABASE
 # ==============================================================================
 intents = discord.Intents.default()
 intents.message_content = True
@@ -41,7 +44,15 @@ intents.members = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# Role Zarządu LSC (tickety + zatwierdzanie plusów od Inż. + "Cofnij minus" + odznaki)
+# Konfiguracja Supabase (z Render -> Environment)
+SUPABASE_URL = (
+    os.getenv("SUPABASE_URL") or "https://jhqzpxhwmuapqayfeclw.supabase.co"
+).rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY") or ""
+SUPABASE_TABLE = "lsc_badges_state"
+SUPABASE_ROW_ID = "main"
+
+# Role Zarządu LSC (tickety + zatwierdzanie plusów od Inż. + "Cofnij minus" + odznaki + kadra)
 ROLE_ZARZADU = {
     1143211475637387407,  # Zarząd LSC
 }
@@ -59,15 +70,142 @@ ROLE_JOB_RAPORT: list[int] = [
     1100859820602560613,
 ]
 
-# Kategoria na której otwierają się wszystkie tickety
+# Kategoria na której otwierają się nowe tickety
 KATEGORIA_TICKETY_ID = 1104250599878430790
 
 # Kanały docelowe LSC
 KANAL_PLUSY_MINUSY_POCHWALY_ID = 1578914399874449540
 KANAL_LOGI_KOMEND_ID = 1574058576064815256
 KANAL_ODZNAKI_ID = 1579129256435523594
+KANAL_AWANSE_DEGRADY_ID = 1104249507786530916
 
-# Plik zapisu listy odznak i oczekujących zmian
+# Hierarchia stopni (od najwyższego do najniższego)
+# Trial Inżynier: ma własną rolę i nazwę, ale odznaka zostaje w Majstrze (nie zmienia się)
+# oraz ticket pozostaje w kategorii Majstra (1170448021226536981).
+STOPIE_HIERARCHIA: list[dict] = [
+    {
+        "key": "szef",
+        "nazwa": "Szef",
+        "role_id": 1100715969439084575,
+        "category_id": 1170443824582107319,
+        "badge_section_key": "r_00_01",
+        "min_nr": 0,
+        "max_nr": 1,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "zastepca",
+        "nazwa": "Zastępca",
+        "role_id": 1100716192701878333,
+        "category_id": 1170444989793308712,
+        "badge_section_key": "r_02_03",
+        "min_nr": 2,
+        "max_nr": 3,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "asystent",
+        "nazwa": "Asystent",
+        "role_id": 1100716295806275668,
+        "category_id": 1257428499820580864,
+        "badge_section_key": "r_04_06",
+        "min_nr": 4,
+        "max_nr": 6,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "kierownik",
+        "nazwa": "Kierownik",
+        "role_id": 1100716566250791035,
+        "category_id": 1170445629575671899,
+        "badge_section_key": "r_07_09",
+        "min_nr": 7,
+        "max_nr": 9,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "inzynier",
+        "nazwa": "Inżynier",
+        "role_id": 1300900654323339295,
+        "category_id": 1300898038151123054,
+        "badge_section_key": "r_10_13",
+        "min_nr": 10,
+        "max_nr": 13,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "trial_inzynier",
+        "nazwa": "Trial Inżynier",
+        "role_id": 1386424398759723019,
+        "category_id": 1170448021226536981,
+        "badge_section_key": "r_1100855738324242523",
+        "min_nr": 14,
+        "max_nr": 29,
+        "zmienia_odznake": False,
+    },
+    {
+        "key": "majster",
+        "nazwa": "Majster",
+        "role_id": 1100855738324242523,
+        "category_id": 1170448021226536981,
+        "badge_section_key": "r_1100855738324242523",
+        "min_nr": 14,
+        "max_nr": 29,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "fachowiec",
+        "nazwa": "Fachowiec",
+        "role_id": 1100855741126017226,
+        "category_id": 1170449391564374053,
+        "badge_section_key": "r_1100855741126017226",
+        "min_nr": 30,
+        "max_nr": 49,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "starszy_mechanik",
+        "nazwa": "Starszy mechanik",
+        "role_id": 1100855739586719904,
+        "category_id": 1170449943903883384,
+        "badge_section_key": "r_1100855739586719904",
+        "min_nr": 50,
+        "max_nr": 69,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "mechanik",
+        "nazwa": "Mechanik",
+        "role_id": 1212508173269737512,
+        "category_id": 1212283966468399135,
+        "badge_section_key": "r_1212508173269737512",
+        "min_nr": 70,
+        "max_nr": 98,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "mlodszy_mechanik",
+        "nazwa": "Młodszy mechanik",
+        "role_id": 1100855942725251112,
+        "category_id": 1170450644084215858,
+        "badge_section_key": "r_1100855942725251112",
+        "min_nr": 99,
+        "max_nr": 148,
+        "zmienia_odznake": True,
+    },
+    {
+        "key": "praktykant",
+        "nazwa": "Praktykant",
+        "role_id": 1100855989256863764,
+        "category_id": 1170451148226961418,
+        "badge_section_key": "r_1100855989256863764",
+        "min_nr": 149,
+        "max_nr": 200,
+        "zmienia_odznake": True,
+    },
+]
+
+# Lokalny plik awaryjny / cache (gdy Supabase niedostępny)
 PLIK_STANU_ODZNAK = Path("stan_odznak.json")
 
 # Mapowanie zakresów odznak -> pingi ról (bez dopisywania zakresów w tekście rangi)
@@ -110,42 +248,42 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
     {
         "key": "r_1100855738324242523",
         "role_id": 1100855738324242523,
-        "nazwa": "",
+        "nazwa": "Majster",
         "min_nr": 14,
         "max_nr": 29,
     },
     {
         "key": "r_1100855741126017226",
         "role_id": 1100855741126017226,
-        "nazwa": "",
+        "nazwa": "Fachowiec",
         "min_nr": 30,
         "max_nr": 49,
     },
     {
         "key": "r_1100855739586719904",
         "role_id": 1100855739586719904,
-        "nazwa": "",
+        "nazwa": "Starszy mechanik",
         "min_nr": 50,
         "max_nr": 69,
     },
     {
         "key": "r_1212508173269737512",
         "role_id": 1212508173269737512,
-        "nazwa": "",
+        "nazwa": "Mechanik",
         "min_nr": 70,
         "max_nr": 98,
     },
     {
         "key": "r_1100855942725251112",
         "role_id": 1100855942725251112,
-        "nazwa": "",
+        "nazwa": "Młodszy mechanik",
         "min_nr": 99,
         "max_nr": 148,
     },
     {
         "key": "r_1100855989256863764",
         "role_id": 1100855989256863764,
-        "nazwa": "",
+        "nazwa": "Praktykant",
         "min_nr": 149,
         "max_nr": 200,
     },
@@ -356,6 +494,36 @@ async def wyslij_do_kanalu_pmp(
       print(f"Błąd wysyłania na kanał plusy/minusy/pochwały: {e}")
 
 
+async def wyslij_do_kanalu_awansow(
+    guild: discord.Guild | None,
+    embed: discord.Embed,
+    ghost_ping_content: str | None = None,
+):
+  if not guild:
+    return
+  ch = guild.get_channel(KANAL_AWANSE_DEGRADY_ID)
+  if isinstance(ch, discord.TextChannel):
+    try:
+      wymus_max_szerokosc_embeda(embed)
+      if ghost_ping_content:
+        ping_msg = await ch.send(
+            content=ghost_ping_content,
+            allowed_mentions=discord.AllowedMentions(
+                users=True, roles=False, everyone=False
+            ),
+        )
+        asyncio.create_task(_usun_wiadomosc_po_czasie(ping_msg))
+
+      await ch.send(
+          embed=embed,
+          allowed_mentions=discord.AllowedMentions(
+              users=True, roles=False, everyone=False
+          ),
+      )
+    except Exception as e:
+      print(f"Błąd wysyłania na kanał awanse-degrady: {e}")
+
+
 async def wyslij_log_komendy(
     guild: discord.Guild | None,
     wywolujacy: discord.Member,
@@ -370,7 +538,7 @@ async def wyslij_log_komendy(
         title="🛠️ LOG KOMENDY • LSC (OSLORP)",
         description=szczegoly,
         color=KOLOR_LSC_FIOLET,
-        timestamp=datetime.now(),
+        timestamp=datetime.now(timezone.utc),
     )
     embed.add_field(name="👑 Użył", value=wywolujacy.mention, inline=True)
     embed.add_field(name="⌨️ Komenda", value=f"`{komenda}`", inline=True)
@@ -925,14 +1093,14 @@ def normalizuj_nazwe_ticketu(nazwa: str) -> str:
 
 
 def zbuduj_nazwe_ticketu_odznaki(numer: str, imie_nazwisko: str) -> str:
-  """Buduje nazwę kanału ticketu w formacie np. 180-Marcin-podolog."""
+  """Buduje nazwę kanału ticketu w formacie np. 180-marcin-podolog."""
   numer_czysty = re.sub(r"[^0-9A-Za-z]+", "", numer).strip()
   bez_znakow = unicodedata.normalize("NFKD", imie_nazwisko.strip())
   bez_diakrytykow = "".join(
       ch for ch in bez_znakow if not unicodedata.combining(ch)
   )
   slowa = [
-      re.sub(r"[^A-Za-z0-9]+", "", tok)
+      re.sub(r"[^A-Za-z0-9]+", "", tok).lower()
       for tok in re.split(r"[\s\-_]+", bez_diakrytykow)
   ]
   czesc_osoby = "-".join(s for s in slowa if s)
@@ -944,6 +1112,15 @@ def zbuduj_nazwe_ticketu_odznaki(numer: str, imie_nazwisko: str) -> str:
   else:
     nazwa = czesc_osoby or "ticket"
   return nazwa[:95]
+
+
+def zbuduj_nick_pracownika(numer: str | None, imie_nazwisko: str) -> str:
+  """Buduje nick pracownika na DC w formacie np. [154] Imię Nazwisko."""
+  czyste_imie = re.sub(r"\s+", " ", imie_nazwisko.strip())
+  if numer:
+    nr = str(numer).strip().strip("[]")
+    return f"[{nr}] {czyste_imie}"[:32]
+  return czyste_imie[:32]
 
 
 def _wyciagnij_id_z_tekstu(tekst: str | None) -> int | None:
@@ -1021,6 +1198,41 @@ async def znajdz_autora_ticketu(
     pass
 
   return None
+
+
+async def znajdz_ticket_pracownika(
+    guild: discord.Guild,
+    pracownik: discord.Member | None,
+    osoba_tekst: str,
+) -> discord.TextChannel | None:
+  """Szuka kanału ticketu należącego do pracownika (po Autor ID lub po nazwie)."""
+  if pracownik:
+    for ch in guild.text_channels:
+      if ch.topic and _wyciagnij_id_z_tekstu(ch.topic) == pracownik.id:
+        return ch
+    for ch in guild.text_channels:
+      overwrite = ch.overwrites.get(pracownik)
+      if overwrite and overwrite.view_channel and not czy_zarzad(pracownik):
+        return ch
+
+  tokeny = [
+      re.sub(r"[^a-z0-9]+", "", tok)
+      for tok in _normalizuj_nazwe(osoba_tekst).split()
+      if len(tok) >= 2
+  ]
+  if not tokeny:
+    return None
+
+  najlepszy_ch: discord.TextChannel | None = None
+  najlepszy_wynik = 0
+  for ch in guild.text_channels:
+    nazwa_norm = re.sub(r"[^a-z0-9]+", "", ch.name.lower())
+    trafienia = sum(1 for t in tokeny if t in nazwa_norm)
+    if trafienia > najlepszy_wynik:
+      najlepszy_wynik = trafienia
+      najlepszy_ch = ch
+
+  return najlepszy_ch if najlepszy_wynik >= len(tokeny) else None
 
 
 class NadajJobOdznakaModal(
@@ -1103,7 +1315,6 @@ class NadajJobOdznakaModal(
     else:
       bledy_rol.append("Nie znaleziono pracownika na tym tickecie")
 
-    # 1. Wiadomość na tickecie
     await interaction.channel.send(
         content=f"# Nowa Odznaka {odznaka}",
         allowed_mentions=discord.AllowedMentions(
@@ -1111,7 +1322,6 @@ class NadajJobOdznakaModal(
         ),
     )
 
-    # 2. Dodanie na listę odznak (jak /nadajodznake)
     _, msg_odznaka, _ = await dodaj_odznake_do_listy(
         guild=interaction.guild,
         zarzadzajacy=interaction.user,
@@ -1121,7 +1331,6 @@ class NadajJobOdznakaModal(
         wskazany_czlonek=target,
     )
 
-    # 3. Zmiana nazwy ticketu na np. 180-Marcin-podolog
     nowa_nazwa_ticketu = zbuduj_nazwe_ticketu_odznaki(odznaka, osoba_wpis)
     info_nazwa = ""
     try:
@@ -1786,7 +1995,7 @@ async def utworz_ticket_lsc(
       title=tytul,
       description=opis,
       color=kolor,
-      timestamp=datetime.now(),
+      timestamp=datetime.now(timezone.utc),
   )
   if kategoria_key == "raport" and imie_nazwisko_ic:
     embed.add_field(
@@ -1892,7 +2101,7 @@ def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
 
 
 # ==============================================================================
-# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK (EMBedy BEZ PINGOWANIA)
+# 6. MODUŁ ZARZĄDZANIA LISTĄ ODZNAK, AWANSÓW, DEGRADÓW I ZWOLNIEŃ (SUPABASE)
 # ==============================================================================
 def _normalizuj_nazwe(tekst: str) -> str:
   bez_znakow = unicodedata.normalize("NFKD", tekst.lower())
@@ -1900,6 +2109,59 @@ def _normalizuj_nazwe(tekst: str) -> str:
       ch for ch in bez_znakow if not unicodedata.combining(ch)
   )
   return re.sub(r"[^a-z0-9]+", " ", bez_diakrytykow).strip()
+
+
+def znajdz_stopien_po_nazwie_lub_kluczu(tekst: str) -> dict | None:
+  """Dopasowuje stopień z STOPIE_HIERARCHIA po nazwie, skrócie lub kluczu."""
+  norm = _normalizuj_nazwe(tekst)
+  if not norm:
+    return None
+
+  aliasy: dict[str, str] = {
+      "szef": "szef",
+      "zastepca": "zastepca",
+      "zastepca szefa": "zastepca",
+      "v lider": "zastepca",
+      "vlider": "zastepca",
+      "asystent": "asystent",
+      "kierownik": "kierownik",
+      "inzynier": "inzynier",
+      "inz": "inzynier",
+      "trial inzynier": "trial_inzynier",
+      "trial inz": "trial_inzynier",
+      "majster": "majster",
+      "fachowiec": "fachowiec",
+      "starszy mechanik": "starszy_mechanik",
+      "st mechanik": "starszy_mechanik",
+      "s mechanik": "starszy_mechanik",
+      "mechanik": "mechanik",
+      "mlodszy mechanik": "mlodszy_mechanik",
+      "ml mechanik": "mlodszy_mechanik",
+      "m mechanik": "mlodszy_mechanik",
+      "praktykant": "praktykant",
+      "prakt": "praktykant",
+  }
+
+  if norm in aliasy:
+    klucz = aliasy[norm]
+    return next((s for s in STOPIE_HIERARCHIA if s["key"] == klucz), None)
+
+  for s in STOPIE_HIERARCHIA:
+    s_norm = _normalizuj_nazwe(str(s["nazwa"]))
+    if norm == s_norm or norm in s_norm or s_norm in norm:
+      return s
+  return None
+
+
+def wykryj_obecny_stopien_czlonka(member: discord.Member | None) -> dict | None:
+  """Zwraca najwyższy (najwyżej w hierarchii) stopień przypisany członkowi na DC."""
+  if not member:
+    return None
+  role_ids = {r.id for r in member.roles}
+  for s in STOPIE_HIERARCHIA:
+    if int(s["role_id"]) in role_ids:
+      return s
+  return None
 
 
 def znajdz_osobe_na_dc(
@@ -2049,6 +2311,34 @@ def dopasuj_sekcje_po_widelkach(
   return None, None
 
 
+def znajdz_pierwszy_wolny_numer_w_stopniu(
+    stan: dict, stopien: dict, wykluczone_numery: set[str] | None = None
+) -> str | None:
+  """Szuka od najniższego numeru pierwszego wolnego numeru w zakresie docelowego stopnia."""
+  min_nr = stopien.get("min_nr")
+  max_nr = stopien.get("max_nr")
+  if not isinstance(min_nr, int) or not isinstance(max_nr, int):
+    return None
+
+  zajete_ints: set[int] = set()
+  for lista in stan.get("wpisy", {}).values():
+    for item in lista:
+      val = _wyciagnij_liczbe_odznaki(str(item.get("numer", "")))
+      if val is not None:
+        zajete_ints.add(val)
+
+  if wykluczone_numery:
+    for raw_nr in wykluczone_numery:
+      val = _wyciagnij_liczbe_odznaki(raw_nr)
+      if val is not None:
+        zajete_ints.add(val)
+
+  for kandydat in range(min_nr, max_nr + 1):
+    if kandydat not in zajete_ints:
+      return str(kandydat)
+  return None
+
+
 def _domyslny_stan_odznak() -> dict:
   return {
       "channel_id": KANAL_ODZNAKI_ID,
@@ -2095,7 +2385,93 @@ def _migracja_starego_stanu(dane: dict) -> dict:
   return nowy
 
 
+def _zapisz_plik_lokalny(stan: dict) -> None:
+  try:
+    PLIK_STANU_ODZNAK.write_text(
+        json.dumps(stan, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+  except Exception as e:
+    print(f"Błąd zapisu lokalnego cache odznak: {e}")
+
+
+def _pobierz_z_supabase_sync() -> dict | None:
+  if not SUPABASE_URL or not SUPABASE_KEY:
+    return None
+  query = urllib.parse.urlencode({
+      "id": f"eq.{SUPABASE_ROW_ID}",
+      "select": "state",
+  })
+  url = f"{SUPABASE_URL}/rest/v1/{SUPABASE_TABLE}?{query}"
+  req = urllib.request.Request(
+      url,
+      headers={
+          "apikey": SUPABASE_KEY,
+          "Authorization": f"Bearer {SUPABASE_KEY}",
+          "Accept": "application/json",
+      },
+      method="GET",
+  )
+  try:
+    with urllib.request.urlopen(req, timeout=8) as resp:
+      raw = resp.read().decode("utf-8")
+      rows = json.loads(raw)
+      if isinstance(rows, list) and rows and isinstance(rows[0], dict):
+        state_val = rows[0].get("state")
+        if isinstance(state_val, str):
+          state_val = json.loads(state_val)
+        if isinstance(state_val, dict):
+          return state_val
+  except urllib.error.HTTPError as e:
+    print(
+        f"Supabase GET HTTPError ({e.code}):"
+        f" {e.read().decode('utf-8', errors='ignore')}"
+    )
+  except Exception as e:
+    print(f"Supabase GET błąd: {e}")
+  return None
+
+
+def _zapisz_do_supabase_sync(stan: dict) -> bool:
+  if not SUPABASE_URL or not SUPABASE_KEY:
+    return False
+  url = f"{SUPABASE_URL}/rest/v1/{SUPABASE_TABLE}?on_conflict=id"
+  payload = [{
+      "id": SUPABASE_ROW_ID,
+      "state": stan,
+      "updated_at": datetime.now(timezone.utc).isoformat(),
+  }]
+  data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+  req = urllib.request.Request(
+      url,
+      data=data,
+      headers={
+          "apikey": SUPABASE_KEY,
+          "Authorization": f"Bearer {SUPABASE_KEY}",
+          "Content-Type": "application/json",
+          "Prefer": "resolution=merge-duplicates,return=minimal",
+      },
+      method="POST",
+  )
+  try:
+    with urllib.request.urlopen(req, timeout=8) as resp:
+      return 200 <= resp.status < 300
+  except urllib.error.HTTPError as e:
+    print(
+        f"Supabase UPSERT HTTPError ({e.code}):"
+        f" {e.read().decode('utf-8', errors='ignore')}"
+    )
+  except Exception as e:
+    print(f"Supabase UPSERT błąd: {e}")
+  return False
+
+
 def wczytaj_stan_odznak() -> dict:
+  supabase_dane = _pobierz_z_supabase_sync()
+  if isinstance(supabase_dane, dict) and supabase_dane:
+    zmigrowany = _migracja_starego_stanu(supabase_dane)
+    _zapisz_plik_lokalny(zmigrowany)
+    return zmigrowany
+
   if PLIK_STANU_ODZNAK.exists():
     try:
       dane = json.loads(PLIK_STANU_ODZNAK.read_text(encoding="utf-8"))
@@ -2107,9 +2483,8 @@ def wczytaj_stan_odznak() -> dict:
 
 
 def zapisz_stan_odznak(stan: dict) -> None:
-  PLIK_STANU_ODZNAK.write_text(
-      json.dumps(stan, ensure_ascii=False, indent=2), encoding="utf-8"
-  )
+  _zapisz_plik_lokalny(stan)
+  _zapisz_do_supabase_sync(stan)
 
 
 def _klucz_numeryczny(wpis: dict) -> tuple[int, str]:
@@ -2212,6 +2587,21 @@ def zbuduj_embed_listy_odznak(
   return embed
 
 
+async def _znajdz_istniejacy_embed_odznak(
+    ch: discord.TextChannel, bot_user_id: int | None
+) -> discord.Message | None:
+  try:
+    async for m in ch.history(limit=25):
+      if bot_user_id and m.author.id != bot_user_id:
+        continue
+      for emb in m.embeds:
+        if emb.title and "ODZNAKI" in emb.title.upper():
+          return m
+  except Exception:
+    pass
+  return None
+
+
 async def synchronizuj_embed_odznak(
     guild: discord.Guild, stan: dict
 ) -> discord.Message | None:
@@ -2222,17 +2612,28 @@ async def synchronizuj_embed_odznak(
 
   embed = zbuduj_embed_listy_odznak(stan, guild=guild)
   msg_id = stan.get("message_id")
+  target_msg: discord.Message | None = None
 
   if msg_id:
     try:
-      msg = await ch.fetch_message(int(msg_id))
-      await msg.edit(
-          embed=embed,
-          allowed_mentions=discord.AllowedMentions.none(),
-      )
-      return msg
+      target_msg = await ch.fetch_message(int(msg_id))
     except discord.NotFound:
-      pass
+      target_msg = None
+
+  if target_msg is None:
+    target_msg = await _znajdz_istniejacy_embed_odznak(
+        ch, bot.user.id if bot.user else None
+    )
+    if target_msg:
+      stan["message_id"] = target_msg.id
+      zapisz_stan_odznak(stan)
+
+  if target_msg is not None:
+    await target_msg.edit(
+        embed=embed,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return target_msg
 
   nowa_msg = await ch.send(
       embed=embed,
@@ -2252,7 +2653,7 @@ async def dodaj_odznake_do_listy(
     wskazany_czlonek: discord.Member | None = None,
 ) -> tuple[bool, str, str]:
   """
-  Dodaje odznakę do stanu, zapisuje plik, odświeża embed na kanale odznak
+  Dodaje odznakę do stanu, zapisuje do Supabase, odświeża embed na kanale odznak
   i wysyła log komendy. Zwraca: (ok, komunikat_uzytkownika, tekst_rangi).
   """
   stan = wczytaj_stan_odznak()
@@ -2322,10 +2723,206 @@ def zbuduj_embed_oczekujacej_zmiany_odznaki(
       title=f"🔧 LSC 🔧 | {tytul_akcji}",
       description=opis,
       color=kolor,
-      timestamp=datetime.now(),
+      timestamp=datetime.now(timezone.utc),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Panel Odznak")
   return embed
+
+
+async def zastosuj_zmiane_kadrowa_po_potwierdzeniu(
+    guild: discord.Guild,
+    stan: dict,
+    pozycja: dict,
+    zarzadzajacy: discord.Member,
+) -> tuple[str, str]:
+  """
+  Wykonuje po potwierdzeniu w grze:
+  1) aktualizację odznaki na liście (chyba że stopień to Trial Inżynier lub odznaka się nie zmienia),
+  2) zmianę roli stopnia na Discordzie,
+  3) zmianę nicku na Discordzie,
+  4) zmianę nazwy ticketu, przeniesienie go do kategorii nowego stopnia oraz wysłanie info o nowej odznace na ticket,
+  5) buduje wpis na kanał awanse-degrady.
+  Zwraca: (skrot_log, linia_do_kanalu_awansow).
+  """
+  typ = str(pozycja.get("typ", "awans")).lower()
+  nowy_stopien_key = str(pozycja.get("nowy_stopien_key", ""))
+  nowy_stopien = next(
+      (s for s in STOPIE_HIERARCHIA if s["key"] == nowy_stopien_key), None
+  )
+  if not nowy_stopien:
+    return ("⚠️ Nieznany stopień docelowy", "• Błąd konfiguracji stopnia")
+
+  stary_stopien_nazwa = str(pozycja.get("stary_stopien_nazwa") or "Brak")
+  nowy_stopien_nazwa = str(nowy_stopien["nazwa"])
+  stary_numer = str(pozycja.get("stary_numer") or "")
+  nowy_numer = str(pozycja.get("nowy_numer") or stary_numer)
+  osoba_nazwa = str(pozycja.get("osoba") or "").strip()
+  user_id = pozycja.get("user_id")
+  powod = str(pozycja.get("powod") or "Brak").strip()
+  zmienia_odznake = bool(pozycja.get("zmienia_odznake", True))
+
+  member: discord.Member | None = None
+  if user_id:
+    member = guild.get_member(int(user_id))
+    if not member:
+      try:
+        member = await guild.fetch_member(int(user_id))
+      except discord.NotFound:
+        member = None
+  if not member and osoba_nazwa:
+    member = znajdz_osobe_na_dc(guild, osoba_nazwa)
+
+  if not osoba_nazwa and member:
+    osoba_nazwa = re.sub(r"^\[[^\]]+\]\s*", "", member.display_name).strip()
+
+  # 1. Lista odznak
+  odznaka_zmieniona = False
+  if not zmienia_odznake:
+    nowy_numer = stary_numer
+  elif stary_numer:
+    sec_key, idx, stary_item = _znajdz_wpis_po_numerze(
+        stan["wpisy"], stary_numer
+    )
+    osoba_do_wpisu = (
+        osoba_nazwa
+        or (str(stary_item.get("osoba", "")).strip() if stary_item else "")
+        or "Pracownik"
+    )
+    uid_do_wpisu = (
+        member.id
+        if member
+        else (stary_item.get("user_id") if stary_item else None)
+    )
+    if sec_key is not None and idx is not None:
+      stan["wpisy"][sec_key].pop(idx)
+
+    if nowy_numer:
+      docelowy_key = str(nowy_stopien["badge_section_key"])
+      _znajdz_lub_utworz_range(
+          stan,
+          role_id=int(nowy_stopien["role_id"]),
+          nazwa=nowy_stopien_nazwa,
+          min_nr=nowy_stopien.get("min_nr"),
+          max_nr=nowy_stopien.get("max_nr"),
+      )
+      zaj_sec, zaj_idx, _ = _znajdz_wpis_po_numerze(
+          stan["wpisy"], nowy_numer
+      )
+      if zaj_sec is not None and zaj_idx is not None:
+        stan["wpisy"][zaj_sec].pop(zaj_idx)
+
+      stan["wpisy"].setdefault(docelowy_key, []).append({
+          "numer": nowy_numer,
+          "osoba": osoba_do_wpisu,
+          "user_id": uid_do_wpisu,
+      })
+      if nowy_numer != stary_numer:
+        odznaka_zmieniona = True
+
+  # 2. Zmiana ról stopni na Discordzie
+  info_role = ""
+  if member:
+    wszystkie_role_stopni = {
+        int(s["role_id"]) for s in STOPIE_HIERARCHIA if s.get("role_id")
+    }
+    nowa_rola_id = int(nowy_stopien["role_id"])
+    nowa_rola = guild.get_role(nowa_rola_id)
+
+    role_do_zdjecia: list[discord.Role] = []
+    for r in member.roles:
+      if r.id in wszystkie_role_stopni and r.id != nowa_rola_id:
+        role_do_zdjecia.append(r)
+
+    try:
+      if role_do_zdjecia:
+        await member.remove_roles(
+            *role_do_zdjecia,
+            reason=(
+                f"{typ.upper()} na {nowy_stopien_nazwa} przez"
+                f" {zarzadzajacy.display_name}"
+            ),
+        )
+      if nowa_rola and nowa_rola not in member.roles:
+        await member.add_roles(
+            nowa_rola,
+            reason=(
+                f"{typ.upper()} na {nowy_stopien_nazwa} przez"
+                f" {zarzadzajacy.display_name}"
+            ),
+        )
+      info_role = f"rola: **{nowy_stopien_nazwa}**"
+    except discord.Forbidden:
+      info_role = "brak uprawnień do zmiany ról"
+
+    # 3. Zmiana nicku na DC pod nową odznakę
+    if nowy_numer and osoba_nazwa:
+      nowy_nick = zbuduj_nick_pracownika(nowy_numer, osoba_nazwa)
+      try:
+        await member.edit(
+            nick=nowy_nick,
+            reason=(
+                f"Aktualizacja nicku po zmianie odznaki na [{nowy_numer}]"
+            ),
+        )
+      except discord.Forbidden:
+        pass
+  else:
+    info_role = "brak osoby na DC"
+
+  # 4. Nazwa i kategoria ticketu + wiadomość o nowej odznace na ticket
+  ticket_ch = await znajdz_ticket_pracownika(guild, member, osoba_nazwa)
+  if ticket_ch:
+    docelowa_kat_id = int(nowy_stopien["category_id"])
+    docelowa_kat = guild.get_channel(docelowa_kat_id)
+    nowa_nazwa_kana = (
+        zbuduj_nazwe_ticketu_odznaki(nowy_numer, osoba_nazwa)
+        if nowy_numer and osoba_nazwa
+        else ticket_ch.name
+    )
+    try:
+      kwargs_edit: dict = {}
+      if nowa_nazwa_kana and nowa_nazwa_kana != ticket_ch.name:
+        kwargs_edit["name"] = nowa_nazwa_kana
+      if (
+          isinstance(docelowa_kat, discord.CategoryChannel)
+          and ticket_ch.category_id != docelowa_kat.id
+      ):
+        kwargs_edit["category"] = docelowa_kat
+      if kwargs_edit:
+        await ticket_ch.edit(**kwargs_edit)
+    except discord.Forbidden:
+      pass
+
+    if odznaka_zmieniona and nowy_numer:
+      try:
+        await ticket_ch.send(
+            content=f"# Nowa Odznaka {nowy_numer}",
+            allowed_mentions=discord.AllowedMentions(
+                users=False, roles=False, everyone=False
+            ),
+        )
+      except Exception:
+        pass
+
+  # 5. Teksty podsumowania
+  ikona = "⬆️" if typ == "awans" else "⬇️"
+  etykieta_typ = "AWANS" if typ == "awans" else "DEGRAD"
+  osoba_wzmianka = member.mention if member else f"**{osoba_nazwa}**"
+  nr_opis = (
+      f"`[{stary_numer}]` → `[{nowy_numer}]`"
+      if stary_numer and nowy_numer and stary_numer != nowy_numer
+      else (f"`[{nowy_numer}]`" if nowy_numer else "bez zmiany odznaki")
+  )
+  linia_awanse = (
+      f"{ikona} **{etykieta_typ}** · {osoba_wzmianka} (**{osoba_nazwa}**)"
+      f" | `{stary_stopien_nazwa}` → **`{nowy_stopien_nazwa}`** | Odznaka:"
+      f" {nr_opis} | Powód: *{powod}*"
+  )
+  skrot_log = (
+      f"{etykieta_typ}: {osoba_nazwa} ({stary_stopien_nazwa} ->"
+      f" {nowy_stopien_nazwa}, {nr_opis}, {info_role})"
+  )
+  return skrot_log, linia_awanse
 
 
 def parsuj_liste_odznak_z_rangami(tekst: str) -> tuple[list[dict], list[dict]]:
@@ -2372,13 +2969,6 @@ def parsuj_liste_odznak_z_rangami(tekst: str) -> tuple[list[dict], list[dict]]:
 def parsuj_grupowe_awanse_i_usuniecia(
     tekst: str,
 ) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
-  """
-  Parsuje blok cotygodniowych zmian / awansów, np.:
-- 179 178 175 ... lub -153
-  [32] → [52] lub 161 na 100
-  +161 Nate Nevada lub + 172 Mao Wang
-  Zwraca: (usuniecia, zmiany [(stary, nowy)], dodania [(numer, osoba)])
-  """
   usuniecia: list[str] = []
   zmiany: list[tuple[str, str]] = []
   dodania: list[tuple[str, str]] = []
@@ -2473,8 +3063,8 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
 
     if not akcja:
       await interaction.response.send_message(
-          "⚠️ Nie znaleziono danych tej operacji (mogła już zostać zatwierdzona"
-          " lub zresetowana).",
+          "⚠️ Nie znaleziono danych tej operacji w bazie (mogła już zostać"
+          " zatwierdzona lub anulowana).",
           ephemeral=True,
       )
       try:
@@ -2485,6 +3075,7 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
 
     typ = akcja.get("typ")
     komunikat_wynik = ""
+    linie_awanse: list[str] = []
 
     if typ == "usun":
       numer = str(akcja["numer"])
@@ -2589,8 +3180,6 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
         stary_nr, nowy_nr = str(para[0]).strip(), str(para[1]).strip()
 
         sec_key, idx, item = _znajdz_wpis_po_numerze(stan["wpisy"], stary_nr)
-        if sec_key is None or idx is None or item is not None:
-          pass
         if sec_key is None or idx is None or item is None:
           uwagi.append(f"brak #{stary_nr} (→ #{nowy_nr})")
           continue
@@ -2619,7 +3208,7 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
 
         stan["wpisy"][sec_key].pop(idx)
         stan["wpisy"].setdefault(docelowy_key, []).append({
-            "numer": nowy_nr,
+            "numer": nowy_numer,
             "osoba": osoba_wpisu,
             "user_id": uid_wpisu,
         })
@@ -2656,6 +3245,48 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
           f" dodano: {dodano_ok}"
           + (f" ({', '.join(uwagi[:5])})" if uwagi else "")
       )
+
+    elif typ in ("kadra_zmiana", "podsumowanie_kadrowe"):
+      pozycje: list[dict] = (
+          akcja.get("pozycje", []) if typ == "podsumowanie_kadrowe" else [akcja]
+      )
+      skroty: list[str] = []
+      for i, poz in enumerate(pozycje):
+        skrot, linia_aw = await zastosuj_zmiane_kadrowa_po_potwierdzeniu(
+            interaction.guild, stan, poz, interaction.user
+        )
+        skroty.append(skrot)
+        linie_awanse.append(linia_aw)
+        if i < len(pozycje) - 1:
+          await asyncio.sleep(0.4)
+
+      komunikat_wynik = "; ".join(skroty)
+
+      if linie_awanse:
+        tytul_embeda = (
+            "🔧 LSC 🔧 | OsloRP × NIEDZIELNE PODSUMOWANIE KADROWE"
+            if typ == "podsumowanie_kadrowe"
+            else "🔧 LSC 🔧 | OsloRP × AWANSE / DEGRADY"
+        )
+        opis_aw = (
+            "📋 **ZMIANY KADROWE LSC**\n"
+            f"{LINIA_SZEROKA}\n"
+            + "\n".join(linie_awanse)
+            + "\n\n"
+            "📋 **DODATKOWE INFORMACJE**\n"
+            f"{LINIA_SZEROKA}\n"
+            f"👑 · **Zatwierdził:** {format_tylko_ping(interaction.user)}"
+        )
+        embed_aw = discord.Embed(
+            title=tytul_embeda,
+            description=opis_aw,
+            color=KOLOR_LSC_NIEBIESKI,
+            timestamp=datetime.now(timezone.utc),
+        )
+        embed_aw.set_footer(
+            text="© 2026 🔧 LSC 🔧 | OsloRP × Awanse i Degrady"
+        )
+        await wyslij_do_kanalu_awansow(interaction.guild, embed_aw)
 
     stan["oczekujace"].pop(msg_key, None)
     zapisz_stan_odznak(stan)
@@ -2744,8 +3375,110 @@ async def wyslij_oczekujaca_zmiane_odznaki(
   return True
 
 
+async def _przygotuj_pozycje_kadrowa(
+    guild: discord.Guild,
+    stan: dict,
+    typ: str,
+    osoba_tekst: str,
+    docelowy_stopien_tekst: str,
+    powod: str,
+    wykluczone_numery: set[str],
+) -> tuple[bool, str, dict | None, str | None]:
+  stopien_doc = znajdz_stopien_po_nazwie_lub_kluczu(docelowy_stopien_tekst)
+  if not stopien_doc:
+    return (
+        False,
+        f"❌ Nie rozpoznano stopnia docelowego: `{docelowy_stopien_tekst}`.",
+        None,
+        None,
+    )
+
+  members = wyodrebnij_wielu_czlonkow(osoba_tekst, guild)
+  member: discord.Member | None = members[0] if members else None
+  osoba_czysta = re.sub(r"<@!?\d{15,22}>", "", osoba_tekst).strip()
+  if not osoba_czysta and member:
+    osoba_czysta = re.sub(r"^\[[^\]]+\]\s*", "", member.display_name).strip()
+  if not osoba_czysta:
+    osoba_czysta = "Pracownik"
+
+  if not member:
+    member = znajdz_osobe_na_dc(guild, osoba_czysta)
+
+  obecny_stopien = wykryj_obecny_stopien_czlonka(member)
+  stary_stopien_nazwa = (
+      str(obecny_stopien["nazwa"]) if obecny_stopien else "Brak"
+  )
+
+  stary_numer = ""
+  for lista in stan.get("wpisy", {}).values():
+    for item in lista:
+      if member and item.get("user_id") == member.id:
+        stary_numer = str(item.get("numer", "")).strip()
+        if not osoba_czysta or osoba_czysta == "Pracownik":
+          osoba_czysta = str(item.get("osoba", "")).strip()
+        break
+      if _normalizuj_nazwe(str(item.get("osoba", ""))) == _normalizuj_nazwe(
+          osoba_czysta
+      ):
+        stary_numer = str(item.get("numer", "")).strip()
+        break
+    if stary_numer:
+      break
+
+  if not stary_numer and member:
+    match_nr = re.match(r"^\[(\d+)\]", member.display_name.strip())
+    if match_nr:
+      stary_numer = match_nr.group(1).strip()
+
+  zmienia_odznake = bool(stopien_doc.get("zmienia_odznake", True))
+  nowy_numer = stary_numer
+  if zmienia_odznake:
+    wolny = znajdz_pierwszy_wolny_numer_w_stopniu(
+        stan, stopien_doc, wykluczone_numery=wykluczone_numery
+    )
+    if not wolny:
+      return (
+          False,
+          (
+              f"⚠️ Brak wolnych numerów odznaki w zakresie"
+              f" `{stopien_doc['min_nr']}–{stopien_doc['max_nr']}` dla stopnia"
+              f" **{stopien_doc['nazwa']}**."
+          ),
+          None,
+          None,
+      )
+    nowy_numer = wolny
+    wykluczone_numery.add(nowy_numer)
+
+  payload = {
+      "typ": typ,
+      "nowy_stopien_key": stopien_doc["key"],
+      "stary_stopien_nazwa": stary_stopien_nazwa,
+      "stary_numer": stary_numer,
+      "nowy_numer": nowy_numer,
+      "osoba": osoba_czysta,
+      "user_id": member.id if member else None,
+      "powod": czysta_wartosc_kodu(powod),
+      "zmienia_odznake": zmienia_odznake,
+  }
+
+  ikona_typ = "AWANS" if typ == "awans" else "DEGRAD"
+  if not zmienia_odznake:
+    linia_podgladu = (
+        f"[{ikona_typ}] {osoba_czysta} → {stopien_doc['nazwa']} (odznaka bez"
+        f" zmian: [{stary_numer or '-'}])"
+    )
+  else:
+    linia_podgladu = (
+        f"[{ikona_typ}] {osoba_czysta} → {stopien_doc['nazwa']}:"
+        f" [{stary_numer or '-'}] → [{nowy_numer}]"
+    )
+
+  return True, "", payload, linia_podgladu
+
+
 # ==============================================================================
-# 7. URUCHAMIANIE BOTA I REJESTRACJA PERSISTENT VIEWS
+# 7. URUCHAMIANIE BOTA I REJESTRACJA PERSISTENT VIEWS + ODTWARZANIE Z SUPABASE
 # ==============================================================================
 @bot.event
 async def on_ready():
@@ -2756,7 +3489,32 @@ async def on_ready():
   bot.add_view(PotwierdzPlusInzView())
   bot.add_view(PotwierdzZmianeOdznakiView())
 
-  print(f"Zalogowano jako {bot.user} (LSC Kadra, Tickety & Odznaki)")
+  if not SUPABASE_KEY:
+    print(
+        "⚠️ Uwaga: brak zmiennej SUPABASE_KEY — stan odznak działa tylko"
+        " lokalnie."
+    )
+
+  try:
+    stan = wczytaj_stan_odznak()
+    for guild in bot.guilds:
+      await synchronizuj_embed_odznak(guild, stan)
+      oczekujace = stan.get("oczekujace", {})
+      ch = guild.get_channel(stan.get("channel_id") or KANAL_ODZNAKI_ID)
+      if isinstance(ch, discord.TextChannel) and oczekujace:
+        for msg_id_str in list(oczekujace.keys()):
+          try:
+            m = await ch.fetch_message(int(msg_id_str))
+            await m.edit(view=PotwierdzZmianeOdznakiView())
+          except discord.NotFound:
+            oczekujace.pop(msg_id_str, None)
+          except Exception:
+            pass
+    zapisz_stan_odznak(stan)
+  except Exception as e:
+    print(f"Błąd odtwarzania stanu z Supabase przy starcie: {e}")
+
+  print(f"Zalogowano jako {bot.user} (LSC Kadra, Tickety & Odznaki + Supabase)")
   try:
     for guild in bot.guilds:
       bot.tree.clear_commands(guild=guild)
@@ -2769,8 +3527,437 @@ async def on_ready():
 
 
 # ==============================================================================
-# 8. KOMENDY: PLUSY, MINUSY, POCHWAŁY + TICKETY + ODZNAKI
+# 8. KOMENDY: PLUSY, MINUSY, POCHWAŁY + AWANSE/DEGRADY/ZWOLNIENIA + TICKETY + ODZNAKI
 # ==============================================================================
+@bot.tree.command(
+    name="awans",
+    description="[Zarząd] Awansuj pracownika na wskazany stopień (potwierdzenie w grze)",
+)
+@app_commands.describe(
+    osoba="Pracownik (ping, ID lub imię i nazwisko)",
+    stopien="Nowy stopień, np. Fachowiec, Majster, Inżynier, Trial Inżynier",
+    powod="Powód awansu",
+)
+async def awans_cmd(
+    interaction: discord.Interaction,
+    osoba: str,
+    stopien: str,
+    powod: str = "Brak",
+):
+  if not czy_zarzad(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może używać komendy `/awans`.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  stan = wczytaj_stan_odznak()
+  ok, err, payload, linia_podgladu = await _przygotuj_pozycje_kadrowa(
+      guild=interaction.guild,
+      stan=stan,
+      typ="awans",
+      osoba_tekst=osoba,
+      docelowy_stopien_tekst=stopien,
+      powod=powod,
+      wykluczone_numery=set(),
+  )
+  if not ok or not payload or not linia_podgladu:
+    await interaction.response.send_message(err, ephemeral=True)
+    return
+
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      tytul_akcji="AWANS — POTWIERDZENIE W GRZE",
+      blok_zmian=linia_podgladu,
+      wywolujacy=interaction.user,
+      akcja_payload=payload,
+      kolor=KOLOR_LSC_ZIELONY,
+  )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "awans (oczekuje)",
+      f"`{linia_podgladu}`",
+  )
+  await interaction.response.send_message(
+      f"⏳ Wysłano `{linia_podgladu}` na kanał odznak — po kliknięciu"
+      " **Potwierdź zmianę w grze** bot zaktualizuje listę odznak, rolę,"
+      " nick, ticket oraz wpis na kanale awansów.",
+      ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
+  )
+
+
+@bot.tree.command(
+    name="degrad",
+    description="[Zarząd] Zdegraduj pracownika na wskazany stopień (potwierdzenie w grze)",
+)
+@app_commands.describe(
+    osoba="Pracownik (ping, ID lub imię i nazwisko)",
+    stopien="Docelowy stopień, np. Praktykant, Młodszy mechanik, Mechanik",
+    powod="Powód degradu",
+)
+async def degrad_cmd(
+    interaction: discord.Interaction,
+    osoba: str,
+    stopien: str,
+    powod: str = "Brak",
+):
+  if not czy_zarzad(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może używać komendy `/degrad`.", ephemeral=True
+    )
+    return
+  if not interaction.guild:
+    return
+
+  stan = wczytaj_stan_odznak()
+  ok, err, payload, linia_podgladu = await _przygotuj_pozycje_kadrowa(
+      guild=interaction.guild,
+      stan=stan,
+      typ="degrad",
+      osoba_tekst=osoba,
+      docelowy_stopien_tekst=stopien,
+      powod=powod,
+      wykluczone_numery=set(),
+  )
+  if not ok or not payload or not linia_podgladu:
+    await interaction.response.send_message(err, ephemeral=True)
+    return
+
+  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+      interaction.guild,
+      stan,
+      tytul_akcji="DEGRAD — POTWIERDZENIE W GRZE",
+      blok_zmian=linia_podgladu,
+      wywolujacy=interaction.user,
+      akcja_payload=payload,
+      kolor=KOLOR_LSC_CZERWONY,
+  )
+  if not wyslano:
+    await interaction.response.send_message(
+        f"❌ Nie znaleziono kanału odznak o ID `{KANAL_ODZNAKI_ID}`.",
+        ephemeral=True,
+    )
+    return
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "degrad (oczekuje)",
+      f"`{linia_podgladu}`",
+  )
+  await interaction.response.send_message(
+      f"⏳ Wysłano `{linia_podgladu}` na kanał odznak — po kliknięciu"
+      " **Potwierdź zmianę w grze** bot zaktualizuje listę odznak, rolę,"
+      " nick, ticket oraz wpis na kanale degradów.",
+      ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
+  )
+
+
+@bot.tree.command(
+    name="zwolnienie",
+    description="[Zarząd] Wyrzuć z Discorda twórcę ticketu i usuń jego ticket",
+)
+@app_commands.describe(
+    powod="Powód zwolnienia",
+)
+async def zwolnienie_cmd(
+    interaction: discord.Interaction, powod: str = "Zwolnienie z LSC"
+):
+  if not czy_zarzad(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może używać komendy `/zwolnienie`.",
+        ephemeral=True,
+    )
+    return
+  if not interaction.guild or not isinstance(
+      interaction.channel, (discord.TextChannel, discord.Thread)
+  ):
+    await interaction.response.send_message(
+        "❌ Komenda działa na kanale lub wątku ticketu.", ephemeral=True
+    )
+    return
+
+  autor = await znajdz_autora_ticketu(interaction.channel, None)
+  if not autor:
+    await interaction.response.send_message(
+        "❌ Nie udało się ustalić twórcy tego ticketu.", ephemeral=True
+    )
+    return
+
+  powod_czysty = czysta_wartosc_kodu(powod)
+  autor_nazwa = autor.display_name
+  autor_id = autor.id
+  nazwa_kanalu = interaction.channel.name
+
+  stan = wczytaj_stan_odznak()
+  zmieniono_odznaki = False
+  for sec_key, lista in list(stan.get("wpisy", {}).items()):
+    nowa_lista = [
+        w
+        for w in lista
+        if w.get("user_id") != autor_id
+        and _normalizuj_nazwe(str(w.get("osoba", "")))
+        != _normalizuj_nazwe(autor_nazwa)
+    ]
+    if len(nowa_lista) != len(lista):
+      stan["wpisy"][sec_key] = nowa_lista
+      zmieniono_odznaki = True
+  if zmieniono_odznaki:
+    zapisz_stan_odznak(stan)
+    await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  kick_info = ""
+  try:
+    await autor.kick(
+        reason=(
+            f"Zwolnienie LSC ({powod_czysty}) przez"
+            f" {interaction.user.display_name}"
+        )
+    )
+    kick_info = f"Wyrzucono z Discorda: **{autor_nazwa}** (`{autor_id}`)"
+  except discord.Forbidden:
+    kick_info = (
+        f"⚠️ Nie udało się wyrzucić **{autor_nazwa}** z Discorda (brak"
+        " uprawnień)."
+    )
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "zwolnienie",
+      f"{kick_info} | Ticket: `#{nazwa_kanalu}` | Powód: `{powod_czysty}`",
+  )
+
+  await interaction.response.send_message(
+      f"✅ {kick_info}\n🗑️ Usuwam ticket `#{nazwa_kanalu}` za 2 sekundy...",
+      ephemeral=True,
+  )
+
+  async def _usun_po_chwili():
+    await asyncio.sleep(2)
+    try:
+      await interaction.channel.delete(
+          reason=(
+              f"Zwolnienie {autor_nazwa} przez"
+              f" {interaction.user.display_name}"
+          )
+      )
+    except Exception:
+      pass
+
+  asyncio.create_task(_usun_po_chwili())
+
+
+@bot.tree.command(
+    name="podsumowanie",
+    description="[Zarząd] Niedzielne podsumowanie: masowe awanse, degrady i loty",
+)
+@app_commands.describe(
+    lista=(
+        "Każda linia: 'awans @osoba -> Stopień | powód', 'degrad @osoba ->"
+        " Stopień | powód' lub 'lot @osoba | powód'"
+    ),
+)
+async def podsumowanie_cmd(interaction: discord.Interaction, lista: str):
+  if not czy_zarzad(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może używać komendy `/podsumowanie`.",
+        ephemeral=True,
+    )
+    return
+  if not interaction.guild:
+    return
+
+  await interaction.response.defer(ephemeral=True)
+
+  stan = wczytaj_stan_odznak()
+  wykluczone_numery: set[str] = set()
+  pozycje_do_potwierdzenia: list[dict] = []
+  linie_podgladu: list[str] = []
+  loty_wykonane: list[str] = []
+  bledy: list[str] = []
+
+  for raw_line in lista.splitlines():
+    linia = raw_line.strip()
+    if not linia:
+      continue
+
+    czesc_glowna, powod_linii = (
+        linia.split("|", 1)
+        if "|" in linia
+        else (linia, "Podsumowanie niedzielne")
+    )
+    czesc_glowna = czesc_glowna.strip()
+    powod_linii = czysta_wartosc_kodu(powod_linii)
+
+    match_lot = re.match(
+        r"^(?:lot|wylot|zwolnienie|out)\s+(.+)$",
+        czesc_glowna,
+        flags=re.IGNORECASE,
+    )
+    if match_lot:
+      osoba_lot_txt = match_lot.group(1).strip()
+      members_lot = wyodrebnij_wielu_czlonkow(osoba_lot_txt, interaction.guild)
+      czlonek_lot = members_lot[0] if members_lot else znajdz_osobe_na_dc(
+          interaction.guild, osoba_lot_txt
+      )
+      if not czlonek_lot:
+        bledy.append(f"❌ Nie znaleziono na DC przy locie: `{osoba_lot_txt}`")
+        continue
+
+      nazwa_lot = czlonek_lot.display_name
+      id_lot = czlonek_lot.id
+      ticket_lot = await znajdz_ticket_pracownika(
+          interaction.guild, czlonek_lot, nazwa_lot
+      )
+
+      for sec_key, wp_lista in list(stan.get("wpisy", {}).items()):
+        stan["wpisy"][sec_key] = [
+            w
+            for w in wp_lista
+            if w.get("user_id") != id_lot
+            and _normalizuj_nazwe(str(w.get("osoba", "")))
+            != _normalizuj_nazwe(nazwa_lot)
+        ]
+
+      try:
+        await czlonek_lot.kick(
+            reason=(
+                f"Niedzielny lot ({powod_linii}) —"
+                f" {interaction.user.display_name}"
+            )
+        )
+        loty_wykonane.append(
+            f"🚪 **LOT** · **{nazwa_lot}** | Powód: *{powod_linii}*"
+        )
+      except discord.Forbidden:
+        bledy.append(f"⚠️ Brak uprawnień do wyrzucenia `{nazwa_lot}`")
+
+      if ticket_lot:
+        try:
+          await ticket_lot.delete(
+              reason=f"Lot {nazwa_lot} — podsumowanie"
+          )
+          await asyncio.sleep(0.4)
+        except Exception:
+          pass
+      continue
+
+    match_zmiana = re.match(
+        r"^(awans|degrad)\s+(.+?)\s*(?:→|->|=>|na)\s*(.+)$",
+        czesc_glowna,
+        flags=re.IGNORECASE,
+    )
+    if not match_zmiana:
+      bledy.append(f"❌ Niepoprawny format linii: `{linia}`")
+      continue
+
+    typ_zmiany = match_zmiana.group(1).strip().lower()
+    osoba_zmiany = match_zmiana.group(2).strip()
+    stopien_zmiany = match_zmiana.group(3).strip()
+
+    ok_p, err_p, payload_p, podglad_p = await _przygotuj_pozycje_kadrowa(
+        guild=interaction.guild,
+        stan=stan,
+        typ=typ_zmiany,
+        osoba_tekst=osoba_zmiany,
+        docelowy_stopien_tekst=stopien_zmiany,
+        powod=powod_linii,
+        wykluczone_numery=wykluczone_numery,
+    )
+    if not ok_p or not payload_p or not podglad_p:
+      bledy.append(err_p or f"❌ Błąd w linii: `{linia}`")
+      continue
+
+    pozycje_do_potwierdzenia.append(payload_p)
+    linie_podgladu.append(podglad_p)
+
+  if loty_wykonane:
+    zapisz_stan_odznak(stan)
+    await synchronizuj_embed_odznak(interaction.guild, stan)
+    embed_loty = discord.Embed(
+        title="🔧 LSC 🔧 | OsloRP × LOTY / ZWOLNIENIA",
+        description=(
+            "🚪 **ZWOLNIENIA Z LSC**\n"
+            f"{LINIA_SZEROKA}\n"
+            + "\n".join(loty_wykonane)
+            + "\n\n"
+            "📋 **DODATKOWE INFORMACJE**\n"
+            f"{LINIA_SZEROKA}\n"
+            f"👑 · **Wykonał:** {format_tylko_ping(interaction.user)}"
+        ),
+        color=KOLOR_LSC_CZERWONY,
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed_loty.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Awanse i Degrady")
+    await wyslij_do_kanalu_awansow(interaction.guild, embed_loty)
+
+  if pozycje_do_potwierdzenia:
+    await wyslij_oczekujaca_zmiane_odznaki(
+        interaction.guild,
+        stan,
+        tytul_akcji="NIEDZIELNE PODSUMOWANIE — POTWIERDZENIE W GRZE",
+        blok_zmian="\n".join(linie_podgladu),
+        wywolujacy=interaction.user,
+        akcja_payload={
+            "typ": "podsumowanie_kadrowe",
+            "pozycje": pozycje_do_potwierdzenia,
+        },
+        kolor=KOLOR_LSC_ZLOTO,
+    )
+  elif loty_wykonane:
+    zapisz_stan_odznak(stan)
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "podsumowanie",
+      (
+          f"Do potwierdzenia w grze: `{len(pozycje_do_potwierdzenia)}` |"
+          f" Loty: `{len(loty_wykonane)}` | Błędy: `{len(bledy)}`"
+      ),
+  )
+
+  raport_txt = (
+      f"✅ Przygotowano **{len(pozycje_do_potwierdzenia)}** zmian do"
+      f" potwierdzenia w grze oraz wykonano **{len(loty_wykonane)}** lotów."
+  )
+  if pozycje_do_potwierdzenia:
+    raport_txt += (
+        "\n⏳ Po kliknięciu **Potwierdź zmianę w grze** na kanale odznak bot"
+        " zaktualizuje odznaki, role, nicki, tickety i wyśle podsumowanie"
+        " na kanał awansów/degradów."
+    )
+  if bledy:
+    raport_txt += "\n\n" + "\n".join(bledy)
+
+  await interaction.followup.send(
+      raport_txt,
+      ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
+  )
+
+
 @bot.tree.command(
     name="plus",
     description="[Kadra LSC] Nadaj +1 plusa (dla Inż. wymaga zatwierdzenia Zarządu)",
@@ -2820,7 +4007,7 @@ async def plus_cmd(
         title="🔧 LSC 🔧 | OsloRP × PLUSY (DO ZATWIERDZENIA)",
         description=opis,
         color=KOLOR_LSC_ZLOTO,
-        timestamp=datetime.now(),
+        timestamp=datetime.now(timezone.utc),
     )
     embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
@@ -2868,7 +4055,7 @@ async def plus_cmd(
       title="🔧 LSC 🔧 | OsloRP × PLUSY",
       description=opis,
       color=KOLOR_LSC_ZIELONY,
-      timestamp=datetime.now(),
+      timestamp=datetime.now(timezone.utc),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
@@ -2960,7 +4147,7 @@ async def plusy_cmd(
         title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE (DO ZATWIERDZENIA)",
         description=opis,
         color=KOLOR_LSC_ZLOTO,
-        timestamp=datetime.now(),
+        timestamp=datetime.now(timezone.utc),
     )
     embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
@@ -3024,7 +4211,7 @@ async def plusy_cmd(
       title="🔧 LSC 🔧 | OsloRP × PLUSY GRUPOWE",
       description=opis,
       color=KOLOR_LSC_ZIELONY,
-      timestamp=datetime.now(),
+      timestamp=datetime.now(timezone.utc),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
@@ -3104,7 +4291,7 @@ async def minus_cmd(
       title="🔧 LSC 🔧 | OsloRP × MINUSY",
       description=opis,
       color=KOLOR_LSC_CZERWONY,
-      timestamp=datetime.now(),
+      timestamp=datetime.now(timezone.utc),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
@@ -3203,7 +4390,7 @@ async def minusy_cmd(
       title="🔧 LSC 🔧 | OsloRP × MINUSY GRUPOWE",
       description=opis,
       color=KOLOR_LSC_CZERWONY,
-      timestamp=datetime.now(),
+      timestamp=datetime.now(timezone.utc),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
@@ -3296,7 +4483,7 @@ async def pochwala_cmd(
       title="🔧 LSC 🔧 | OsloRP × POCHWAŁY",
       description=opis,
       color=KOLOR_LSC_NIEBIESKI,
-      timestamp=datetime.now(),
+      timestamp=datetime.now(timezone.utc),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
@@ -3406,7 +4593,7 @@ async def pochwaly_cmd(
       title="🔧 LSC 🔧 | OsloRP × POCHWAŁY GRUPOWE",
       description=opis,
       color=KOLOR_LSC_NIEBIESKI,
-      timestamp=datetime.now(),
+      timestamp=datetime.now(timezone.utc),
   )
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
 
