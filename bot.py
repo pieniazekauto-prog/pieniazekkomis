@@ -2146,14 +2146,12 @@ def znajdz_stopien_po_nazwie_lub_kluczu(tekst: str) -> dict | None:
     klucz = aliasy[norm]
     return next((s for s in STOPIE_HIERARCHIA if s["key"] == klucz), None)
 
-  # Najpierw dokładne dopasowanie po kluczu lub znormalizowanej nazwie
   for s in STOPIE_HIERARCHIA:
     if norm == _normalizuj_nazwe(str(s["key"])) or norm == _normalizuj_nazwe(
         str(s["nazwa"])
     ):
       return s
 
-  # Dopiero potem dopasowanie częściowe (zabezpiecza przed "inzynier" łapiącym "trial inzynier")
   dopasowania = [
       s
       for s in STOPIE_HIERARCHIA
@@ -3573,16 +3571,24 @@ async def on_ready():
   bot.add_view(PotwierdzPlusInzView())
   bot.add_view(PotwierdzZmianeOdznakiView())
 
-  if not SUPABASE_KEY:
+  if not SUPABASE_URL or not SUPABASE_KEY:
     print(
-        "⚠️ Uwaga: brak zmiennej SUPABASE_KEY — stan odznak działa tylko"
-        " lokalnie."
+        "❌ BRAK SUPABASE_URL lub SUPABASE_KEY na hostingu! Po restarcie"
+        " odznaki będą puste."
     )
 
   try:
     stan = await wczytaj_stan_odznak_async()
+    lacznie_wpisow = sum(len(v) for v in stan.get("wpisy", {}).values())
+    print(
+        f"Wczytano stan odznak: {lacznie_wpisow} wpisów (Supabase skonfigurowane:"
+        f" {bool(SUPABASE_URL and SUPABASE_KEY)})"
+    )
+
     for guild in bot.guilds:
-      await synchronizuj_embed_odznak(guild, stan)
+      if lacznie_wpisow > 0 or not stan.get("message_id"):
+        await synchronizuj_embed_odznak(guild, stan)
+
       oczekujace = stan.get("oczekujace", {})
       ch = guild.get_channel(stan.get("channel_id") or KANAL_ODZNAKI_ID)
       if isinstance(ch, discord.TextChannel) and oczekujace:
@@ -3594,9 +3600,8 @@ async def on_ready():
             oczekujace.pop(msg_id_str, None)
           except Exception:
             pass
-    await zapisz_stan_odznak_async(stan)
   except Exception as e:
-    print(f"Błąd odtwarzania stanu z Supabase przy starcie: {e}")
+    print(f"Błąd odtwarzania stanu przy starcie: {e}")
 
   print(f"Zalogowano jako {bot.user} (LSC Kadra, Tickety & Odznaki + Supabase)")
   try:
