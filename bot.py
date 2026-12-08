@@ -997,7 +997,7 @@ class PotwierdzPlusInzView(discord.ui.View):
       return
 
     ilosc_do_przyznania = self._wyciagnij_ilosc_plusow(interaction.message)
-    wyniki: list[str] = []
+    wyniki_log: list[str] = []
     nadano_osob = 0
     limit_osob = 0
     inne_osob = 0
@@ -1011,7 +1011,7 @@ class PotwierdzPlusInzView(discord.ui.View):
           member = None
       if not member:
         inne_osob += 1
-        wyniki.append(f"❓ · ID `{uid}` — brak na serwerze")
+        wyniki_log.append(f"❓ · ID `{uid}` — brak na serwerze")
         continue
 
       poprzedni_stan = sprawdz_obecny_poziom_plusa(member)
@@ -1024,19 +1024,19 @@ class PotwierdzPlusInzView(discord.ui.View):
       if ok:
         nadano_osob += 1
         dopisek_max = " (**osiągnięto limit 20/20!**)" if stan >= 20 else ""
-        wyniki.append(
+        wyniki_log.append(
             f"✅ · {format_ping_i_nick(member)} (+`{dodano_faktycznie}`):"
             f" `{poprzedni_stan}/20` → **`{stan}/20`**{dopisek_max}"
         )
       elif stan >= 20:
         limit_osob += 1
-        wyniki.append(
+        wyniki_log.append(
             f"⭐ · {format_ping_i_nick(member)} — **już limit `20/20`**"
             " (pominięto)"
         )
       else:
         inne_osob += 1
-        wyniki.append(
+        wyniki_log.append(
             f"⚠️ · {format_ping_i_nick(member)} — {status} (`{stan}/20`)"
         )
 
@@ -1061,8 +1061,7 @@ class PotwierdzPlusInzView(discord.ui.View):
       )
       status_blok = (
           f"✅ · **Zatwierdził:** {format_tylko_ping(interaction.user)}\n"
-          f"{podsumowanie_licznikow}\n"
-          + "\n".join(wyniki)
+          f"{podsumowanie_licznikow}"
       )
       stopka_max = f"\n{LINIA_SZEROKA}\n{MAX_SZEROKOSC_SPACER}"
       if stopka_max in opis:
@@ -1080,10 +1079,10 @@ class PotwierdzPlusInzView(discord.ui.View):
         interaction.user,
         "zatwierdz_plus_inz",
         f"Zatwierdzono plusy od Inż. (ilość: +{ilosc_do_przyznania}): "
-        + "; ".join(wyniki),
+        + "; ".join(wyniki_log),
     )
     await interaction.response.send_message(
-        "✅ Zatwierdzono plusy:\n" + "\n".join(wyniki),
+        "✅ Zatwierdzono plusy:\n" + "\n".join(wyniki_log),
         ephemeral=True,
     )
 
