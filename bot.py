@@ -585,10 +585,6 @@ async def nadaj_plusy_pracownikowi(
     nadajacy: discord.Member,
     ilosc: int = 1,
 ) -> tuple[bool, int, int, str]:
-  """
-  Dodaje `ilosc` plusów (maksymalnie do limitu 20/20).
-  Zwraca: (ok, nowy_poziom, faktycznie_dodano, komunikat)
-  """
   ilosc = max(1, int(ilosc))
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = sprawdz_obecny_poziom_plusa(pracownik)
@@ -649,10 +645,6 @@ async def nadaj_minusy_pracownikowi(
     nadajacy: discord.Member,
     ilosc: int = 1,
 ) -> tuple[bool, int, str, int, str]:
-  """
-  Dodaje `ilosc` progów minusów (maksymalnie do 3/3).
-  Zwraca: (ok, nowy_poziom, nowa_etykieta, faktycznie_dodano, komunikat)
-  """
   ilosc = max(1, int(ilosc))
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = sprawdz_obecny_poziom_minusa(pracownik)
@@ -794,11 +786,6 @@ async def nadaj_pochwaly_pracownikowi(
     nadajacy: discord.Member,
     ilosc: int = 1,
 ) -> tuple[bool, int, str, int, int, int, str]:
-  """
-  Dodaje `ilosc` progów pochwał (maksymalnie do 2/2).
-  Przy każdym osiągnięciu 2/2 przyznaje +1 plusa.
-  Zwraca: (ok, nowy_poziom, nowa_etykieta, faktycznie_dodano, plusy_dodane, stan_plusow, info_plusa)
-  """
   ilosc = max(1, int(ilosc))
   user_role_ids = {r.id for r in pracownik.roles}
   obecny_poziom = sprawdz_obecny_poziom_pochwaly(pracownik)
@@ -1258,7 +1245,6 @@ def normalizuj_nazwe_ticketu(nazwa: str) -> str:
 
 
 def zbuduj_nazwe_ticketu_odznaki(numer: str, imie_nazwisko: str) -> str:
-  """Buduje nazwę kanału ticketu w formacie np. 180-marcin-podolog."""
   numer_czysty = re.sub(r"[^0-9A-Za-z]+", "", numer).strip()
   bez_znakow = unicodedata.normalize("NFKD", imie_nazwisko.strip())
   bez_diakrytykow = "".join(
@@ -1280,7 +1266,6 @@ def zbuduj_nazwe_ticketu_odznaki(numer: str, imie_nazwisko: str) -> str:
 
 
 def zbuduj_nick_pracownika(numer: str | None, imie_nazwisko: str) -> str:
-  """Buduje nick pracownika na DC w formacie np. [154] Imię Nazwisko."""
   czyste_imie = re.sub(r"\s+", " ", imie_nazwisko.strip())
   if numer:
     nr = str(numer).strip().strip("[]")
@@ -1370,7 +1355,6 @@ async def znajdz_ticket_pracownika(
     pracownik: discord.Member | None,
     osoba_tekst: str,
 ) -> discord.TextChannel | None:
-  """Szuka kanału ticketu należącego do pracownika (po Autor ID lub po nazwie)."""
   if pracownik:
     for ch in guild.text_channels:
       if ch.topic and _wyciagnij_id_z_tekstu(ch.topic) == pracownik.id:
@@ -2279,7 +2263,6 @@ def _normalizuj_nazwe(tekst: str) -> str:
 
 
 def znajdz_stopien_po_nazwie_lub_kluczu(tekst: str) -> dict | None:
-  """Dopasowuje stopień z STOPIE_HIERARCHIA po dokładnej nazwie, kluczu lub aliasie."""
   norm = _normalizuj_nazwe(tekst)
   if not norm:
     return None
@@ -2332,7 +2315,6 @@ def znajdz_stopien_po_nazwie_lub_kluczu(tekst: str) -> dict | None:
 
 
 def wykryj_obecny_stopien_czlonka(member: discord.Member | None) -> dict | None:
-  """Zwraca najwyższy (najwyżej w hierarchii) stopień przypisany członkowi na DC."""
   if not member:
     return None
   role_ids = {r.id for r in member.roles}
@@ -2345,10 +2327,6 @@ def wykryj_obecny_stopien_czlonka(member: discord.Member | None) -> dict | None:
 def pobierz_sasiedni_stopien(
     obecny_stopien: dict | None, kierunek: int
 ) -> dict | None:
-  """
-  Zwraca stopień o 1 wyżej (kierunek = +1) lub o 1 niżej (kierunek = -1)
-  względem obecnego stopnia w STOPIE_HIERARCHIA (indeks 0 = Szef, koniec = Praktykant).
-  """
   if obecny_stopien is None:
     return STOPIE_HIERARCHIA[-1] if kierunek > 0 else None
 
@@ -2372,7 +2350,6 @@ def pobierz_sasiedni_stopien(
 def znajdz_osobe_na_dc(
     guild: discord.Guild | None, nazwa_osoby: str
 ) -> discord.Member | None:
-  """Szuka członka serwera po nazwie (display_name, global_name, username)."""
   if not guild or not nazwa_osoby.strip():
     return None
 
@@ -2416,14 +2393,12 @@ def znajdz_osobe_na_dc(
 
 
 def format_wpis_odznaki(item: dict) -> str:
-  """Zwraca wpis w czystej formie tekstowej bez pingów."""
   numer = str(item.get("numer", "")).strip()
   osoba = str(item.get("osoba", "")).strip()
   return f"[{numer}] - {osoba}"
 
 
 def parsuj_numer_i_osobe(tekst: str) -> tuple[str | None, str | None]:
-  """Parsuje wpis w formacie np. '180 James Carter' lub '[180] James Carter'."""
   match = re.match(r"^\s*\[?(\d+)\]?\s+(.+?)\s*$", tekst.strip())
   if not match:
     return None, None
@@ -2431,7 +2406,6 @@ def parsuj_numer_i_osobe(tekst: str) -> tuple[str | None, str | None]:
 
 
 def parsuj_usuniecie_odznaki(tekst: str) -> tuple[str | None, str | None]:
-  """Parsuje wpis typu '17 Martini Gusini', '-17 Martini Gusini' lub samo '17'."""
   czysty = re.sub(r"^\s*[-–—+]\s*", "", tekst.strip())
   match = re.match(r"^\[?(\d+)\]?(?:\s+(.+))?$", czysty)
   if not match:
@@ -2444,10 +2418,6 @@ def parsuj_usuniecie_odznaki(tekst: str) -> tuple[str | None, str | None]:
 def odczytaj_range_manualnie(
     numer: str, guild: discord.Guild | None = None
 ) -> tuple[str, int | None, int | None]:
-  """
-  Odczytuje przypisaną rangę po numerze odznaki i zwraca:
-  (tekst_rangi_bez_zakresu, role_id, wartosc_liczbowej_odznaki)
-  """
   match = re.search(r"(\d+)", str(numer))
   wartosc = int(match.group(1)) if match else None
 
@@ -2474,7 +2444,6 @@ def odczytaj_range_manualnie(
 
 
 def _nazwa_sekcji_roli(guild: discord.Guild | None, sek: dict) -> str:
-  """Zwraca nagłówek sekcji jako ping roli (bez zakresów typu 00-01 czy 10-13)."""
   role_id = int(sek.get("role_id", 0) or 0)
   if role_id:
     return f"> <@&{role_id}>"
@@ -2494,7 +2463,6 @@ def _wyciagnij_liczbe_odznaki(numer: str) -> int | None:
 def dopasuj_sekcje_po_widelkach(
     stan: dict, numer: str
 ) -> tuple[str | None, dict | None]:
-  """Znajduje sekcję, której zakres odznak obejmuje dany numer."""
   wartosc = _wyciagnij_liczbe_odznaki(numer)
   if wartosc is None:
     return None, None
@@ -2522,7 +2490,6 @@ def dopasuj_sekcje_po_widelkach(
 def znajdz_pierwszy_wolny_numer_w_stopniu(
     stan: dict, stopien: dict, wykluczone_numery: set[str] | None = None
 ) -> str | None:
-  """Szuka od najniższego numeru pierwszego wolnego numeru w zakresie docelowego stopnia."""
   min_nr = stopien.get("min_nr")
   max_nr = stopien.get("max_nr")
   if not isinstance(min_nr, int) or not isinstance(max_nr, int):
@@ -2867,10 +2834,6 @@ async def dodaj_odznake_do_listy(
     zrodlo_komendy: str = "nadajodznake",
     wskazany_czlonek: discord.Member | None = None,
 ) -> tuple[bool, str, str]:
-  """
-  Dodaje odznakę do stanu, zapisuje do Supabase, odświeża embed na kanale odznak
-  i wysyła log komendy. Zwraca: (ok, komunikat_uzytkownika, tekst_rangi).
-  """
   stan = await wczytaj_stan_odznak_async()
   sec_istniejace, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], numer_czysty)
   if sec_istniejace:
@@ -2926,7 +2889,6 @@ def zbuduj_embed_oczekujacej_zmiany_odznaki(
     wywolujacy: discord.Member,
     kolor: discord.Color = KOLOR_LSC_ZLOTO,
 ) -> discord.Embed:
-  """Embed potwierdzenia zmiany w grze na kanale 1580247082361421905."""
   opis = (
       f"```text\n{blok_zmian}\n```"
       "📌 · **Status:** Lista odznak została już zaktualizowana\n"
@@ -3012,7 +2974,6 @@ async def zastosuj_zmiane_kadrowa_bez_listy_odznak(
       zmienia_odznake and nowy_numer and nowy_numer != stary_numer
   )
 
-  # 1. Zmiana ról stopni na Discordzie
   info_role = ""
   if member:
     wszystkie_role_stopni = {
@@ -3047,7 +3008,6 @@ async def zastosuj_zmiane_kadrowa_bez_listy_odznak(
     except discord.Forbidden:
       info_role = "brak uprawnień do zmiany ról"
 
-    # 2. Zmiana nicku na DC pod nową odznakę
     if nowy_numer and osoba_nazwa:
       nowy_nick = zbuduj_nick_pracownika(nowy_numer, osoba_nazwa)
       try:
@@ -3062,7 +3022,6 @@ async def zastosuj_zmiane_kadrowa_bez_listy_odznak(
   else:
     info_role = "brak osoby na DC"
 
-  # 3. Nazwa i kategoria ticketu + wiadomość o nowej odznace na ticket
   ticket_ch = await znajdz_ticket_pracownika(guild, member, osoba_nazwa)
   if ticket_ch:
     docelowa_kat_id = int(nowy_stopien["category_id"])
@@ -3121,10 +3080,6 @@ async def zastosuj_zmiane_kadrowa_bez_listy_odznak(
 def _zastosuj_pozycje_kadrowe_w_stanie(
     guild: discord.Guild, stan: dict, pozycje: list[dict]
 ) -> tuple[int, list[dict]]:
-  """
-  Natychmiast aktualizuje stan odznak dla listy pozycji kadrowych i zwraca
-  (liczba_zaktualizowanych, lista_poprzednich_wpisow_do_cofniecia).
-  """
   wykonano = 0
   kopie_poprzednich: list[dict] = []
 
@@ -3236,10 +3191,6 @@ def _zastosuj_grupowe_zmiany_w_stanie(
     zmiany_lista: list[list[str]],
     dodania_lista: list[list[str]],
 ) -> tuple[str, list[dict]]:
-  """
-  Natychmiast stosuje usunięcia, przeniesienia i dodania odznak w stanie oraz
-  zwraca (podsumowanie_tekstowe, kroki_cofania_dla_anuluj).
-  """
   usunieto_ok = 0
   zmieniono_ok = 0
   dodano_ok = 0
@@ -3345,7 +3296,6 @@ def _zastosuj_grupowe_zmiany_w_stanie(
 
 
 def _cofnij_kroki_w_stanie(stan: dict, cofniecia: list[dict]) -> int:
-  """Cofa listę zapisanych kroków w stanie odznak w odwrotnej kolejności."""
   cofnieto = 0
   for krok in reversed(cofniecia):
     rodzaj = krok.get("akcja")
@@ -3490,7 +3440,6 @@ def _format_podgladu_grupowych_zmian(
 
 
 class PotwierdzZmianeOdznakiView(discord.ui.View):
-  """Przyciski potwierdzenia zmiany w grze na kanale 1580247082361421905 (tylko Zarząd LSC)."""
 
   def __init__(self):
     super().__init__(timeout=None)
@@ -4033,13 +3982,22 @@ async def degrad_cmd(
 
 @bot.tree.command(
     name="zwolnienie",
-    description="[Zarząd] Wyrzuć z Discorda twórcę ticketu i usuń jego ticket",
+    description=(
+        "[Zarząd] Zwolnij wskazaną osobę lub twórcę ticketu z LSC i usuń"
+        " odznaki"
+    ),
 )
 @app_commands.describe(
+    osoba=(
+        "Osoba do zwolnienia (opcjonalnie — jeśli puste, bot szuka autora"
+        " ticketu)"
+    ),
     powod="Powód zwolnienia",
 )
 async def zwolnienie_cmd(
-    interaction: discord.Interaction, powod: str = "Zwolnienie z LSC"
+    interaction: discord.Interaction,
+    osoba: discord.Member | None = None,
+    powod: str = "Zwolnienie z LSC",
 ):
   if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
@@ -4049,25 +4007,44 @@ async def zwolnienie_cmd(
         ephemeral=True,
     )
     return
-  if not interaction.guild or not isinstance(
-      interaction.channel, (discord.TextChannel, discord.Thread)
-  ):
-    await interaction.response.send_message(
-        "❌ Komenda działa na kanale lub wątku ticketu.", ephemeral=True
-    )
+  if not interaction.guild:
     return
 
-  autor = await znajdz_autora_ticketu(interaction.channel, None)
-  if not autor:
+  target: discord.Member | None = osoba
+  ticket_do_usuniecia: discord.TextChannel | discord.Thread | None = None
+
+  if (
+      target is None
+      and isinstance(interaction.channel, (discord.TextChannel, discord.Thread))
+  ):
+    target = await znajdz_autora_ticketu(interaction.channel, None)
+    ticket_do_usuniecia = interaction.channel
+  elif target is not None and isinstance(
+      interaction.channel, (discord.TextChannel, discord.Thread)
+  ):
+    autor_kanalu = await znajdz_autora_ticketu(interaction.channel, None)
+    if autor_kanalu and autor_kanalu.id == target.id:
+      ticket_do_usuniecia = interaction.channel
+
+  if ticket_do_usuniecia is None and target is not None:
+    ticket_do_usuniecia = await znajdz_ticket_pracownika(
+        interaction.guild, target, target.display_name
+    )
+
+  if not target:
     await interaction.response.send_message(
-        "❌ Nie udało się ustalić twórcy tego ticketu.", ephemeral=True
+        "❌ Wybierz **osobę** w opcji komendy albo wpisz `/zwolnienie` na"
+        " kanale ticketu z rozpoznanym autorem.",
+        ephemeral=True,
     )
     return
 
   powod_czysty = czysta_wartosc_kodu(powod)
-  autor_nazwa = autor.display_name
-  autor_id = autor.id
-  nazwa_kanalu = interaction.channel.name
+  autor_nazwa = target.display_name
+  autor_id = target.id
+  nazwa_kanalu = (
+      ticket_do_usuniecia.name if ticket_do_usuniecia else "brak ticketu"
+  )
 
   stan = await wczytaj_stan_odznak_async()
   zmieniono_odznaki = False
@@ -4088,7 +4065,7 @@ async def zwolnienie_cmd(
 
   kick_info = ""
   try:
-    await autor.kick(
+    await target.kick(
         reason=(
             f"Zwolnienie LSC ({powod_czysty}) przez"
             f" {interaction.user.display_name}"
@@ -4125,24 +4102,32 @@ async def zwolnienie_cmd(
       f"{kick_info} | Ticket: `#{nazwa_kanalu}` | Powód: `{powod_czysty}`",
   )
 
+  info_ticket = (
+      f"\n🗑️ Usuwam ticket `#{nazwa_kanalu}` za 2 sekundy..."
+      if ticket_do_usuniecia
+      else ""
+  )
   await interaction.response.send_message(
-      f"✅ {kick_info}\n🗑️ Usuwam ticket `#{nazwa_kanalu}` za 2 sekundy...",
+      f"✅ {kick_info}{info_ticket}",
       ephemeral=True,
   )
 
-  async def _usun_po_chwili():
-    await asyncio.sleep(2)
-    try:
-      await interaction.channel.delete(
-          reason=(
-              f"Zwolnienie {autor_nazwa} przez"
-              f" {interaction.user.display_name}"
-          )
-      )
-    except Exception:
-      pass
+  if ticket_do_usuniecia:
+    kan_ref = ticket_do_usuniecia
 
-  asyncio.create_task(_usun_po_chwili())
+    async def _usun_po_chwili():
+      await asyncio.sleep(2)
+      try:
+        await kan_ref.delete(
+            reason=(
+                f"Zwolnienie {autor_nazwa} przez"
+                f" {interaction.user.display_name}"
+            )
+        )
+      except Exception:
+        pass
+
+    asyncio.create_task(_usun_po_chwili())
 
 
 @bot.tree.command(
@@ -4196,7 +4181,6 @@ async def podsumowanie_cmd(
   zmiany_kadrowe_liczba = 0
   zmieniono_stan_odznak = False
 
-  # 1. AWANSE (automatycznie o 1 rangę wyżej)
   if awanse and awanse.strip():
     members_awans = wyodrebnij_wielu_czlonkow(awanse, interaction.guild)
     if not members_awans:
@@ -4240,7 +4224,6 @@ async def podsumowanie_cmd(
           linie_podgladu_odznak.append(linia_pod)
       await asyncio.sleep(0.35)
 
-  # 2. DEGRADY (automatycznie o 1 rangę niżej)
   if degrady and degrady.strip():
     members_degrad = wyodrebnij_wielu_czlonkow(degrady, interaction.guild)
     if not members_degrad:
@@ -4284,7 +4267,6 @@ async def podsumowanie_cmd(
           linie_podgladu_odznak.append(linia_pod)
       await asyncio.sleep(0.35)
 
-  # 3. LOTY (usunięcie z odznak, usunięcie ticketu i kick z DC)
   if loty and loty.strip():
     members_lot = wyodrebnij_wielu_czlonkow(loty, interaction.guild)
     if not members_lot:
