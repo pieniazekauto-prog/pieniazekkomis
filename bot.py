@@ -475,6 +475,34 @@ def czysta_wartosc_kodu(tekst: str) -> str:
   return czysty if czysty else "Brak"
 
 
+def format_wpis_loty_zwolnienie(
+    tytul_akcji: str,
+    member: discord.Member | None,
+    nazwa_osoby: str,
+    user_id: int | None,
+    numer_odznaki: str | None,
+    powod: str,
+    zarzadzajacy: discord.Member | None = None,
+) -> str:
+  """Formatuje wpis loty / zwolnienia spójnie ze zmianami kadrowymi i plusami/minusami."""
+  czysty_nick = nazwa_osoby.replace("`", "'").replace("*", "").strip()
+  wzmianka = (
+      member.mention
+      if member
+      else (f"<@{user_id}>" if user_id else f"**{czysty_nick}**")
+  )
+  nr_czysty = str(numer_odznaki).strip().strip("[]") if numer_odznaki else ""
+  odznaka_txt = f"- [{nr_czysty}]" if nr_czysty else "brak"
+  decyzja_linia = (
+      f"\n↳ Decyzja {zarzadzajacy.mention}" if zarzadzajacy else ""
+  )
+  return (
+      f"➖ {tytul_akcji} · {wzmianka} (**{czysty_nick}**)\n"
+      f"↳ Odznaka: {odznaka_txt}\n"
+      f"↳ Powód: *{powod}*{decyzja_linia}"
+  )
+
+
 async def _usun_wiadomosc_po_czasie(
     msg: discord.Message, opoznienie: float = CZAS_GHOST_PING_SEKUND
 ):
@@ -1471,6 +1499,7 @@ class NadajJobOdznakaModal(
         ),
     )
 
+    # Przy zatrudnianiu: od razu do listy odznak, bez wysyłania na kanał potwierdzeń w grze
     _, msg_odznaka, _ = await dodaj_odznake_do_listy(
         guild=interaction.guild,
         zarzadzajacy=interaction.user,
@@ -1478,6 +1507,7 @@ class NadajJobOdznakaModal(
         osoba_czysty=osoba_wpis,
         zrodlo_komendy="nadaj_job -> nadajodznake",
         wskazany_czlonek=target,
+        wyslij_potwierdzenie_w_grze=False,
     )
 
     nowa_nazwa_ticketu = zbuduj_nazwe_ticketu_odznaki(odznaka, osoba_wpis)
@@ -2826,6 +2856,59 @@ async def synchronizuj_embed_odznak(
   return nowa_msg
 
 
+def zbuduj_embed_oczekujacej_zmiany_odznaki(
+    tytul_akcji: str,
+    blok_zmian: str,
+    wywolujacy: discord.Member,
+    kolor: discord.Color = KOLOR_LSC_ZLOTO,
+) -> discord.Embed:
+  opis = (
+      f"```text\n{blok_zmian}\n```"
+      "📌 · **Status:** Lista odznak została już zaktualizowana\n"
+      "👇 · Kliknij **Potwierdź zmianę w grze**, gdy przeniesiesz odznakę w"
+      " grze (lub **Anuluj**, aby cofnąć zmianę).\n"
+      f"{LINIA_ODZNAKI_KOMPAKT}\n"
+      f"🛡️ · **Wystawił:** **{czysta_wartosc_kodu(wywolujacy.display_name)}**"
+  )
+  embed = discord.Embed(
+      title=f"🔧 LSC 🔧 | {tytul_akcji}",
+      description=opis,
+      color=kolor,
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Potwierdzenia w Grze")
+  return embed
+
+
+async def wyslij_oczekujaca_zmiane_odznaki(
+    guild: discord.Guild,
+    stan: dict,
+    tytul_akcji: str,
+    blok_zmian: str,
+    wywolujacy: discord.Member,
+    akcja_payload: dict,
+    kolor: discord.Color = KOLOR_LSC_ZLOTO,
+) -> bool:
+  ch = guild.get_channel(KANAL_POTWIERDZEN_W_GRZE_ID)
+  if not isinstance(ch, discord.TextChannel):
+    return False
+
+  embed = zbuduj_embed_oczekujacej_zmiany_odznaki(
+      tytul_akcji=tytul_akcji,
+      blok_zmian=blok_zmian,
+      wywolujacy=wywolujacy,
+      kolor=kolor,
+  )
+  msg = await ch.send(
+      embed=embed,
+      view=PotwierdzZmianeOdznakiView(),
+      allowed_mentions=discord.AllowedMentions.none(),
+  )
+  stan.setdefault("oczekujace", {})[str(msg.id)] = akcja_payload
+  await zapisz_stan_odznak_async(stan)
+  return True
+
+
 async def dodaj_odznake_do_listy(
     guild: discord.Guild,
     zarzadzajacy: discord.Member,
@@ -2833,6 +2916,7 @@ async def dodaj_odznake_do_listy(
     osoba_czysty: str,
     zrodlo_komendy: str = "nadajodznake",
     wskazany_czlonek: discord.Member | None = None,
+    wyslij_potwierdzenie_w_grze: bool = False,
 ) -> tuple[bool, str, str]:
   stan = await wczytaj_stan_odznak_async()
   sec_istniejace, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], numer_czysty)
@@ -2869,6 +2953,25 @@ async def dodaj_odznake_do_listy(
   await zapisz_stan_odznak_async(stan)
   await synchronizuj_embed_odznak(guild, stan)
 
+  if wyslij_potwierdzenie_w_grze:
+    blok_dodania = f"+ [{numer_czysty}] {osoba_czysty}"
+    await wyslij_oczekujaca_zmiane_odznaki(
+        guild,
+        stan,
+        tytul_akcji="NADANIE ODZNAKI",
+        blok_zmian=blok_dodania,
+        wywolujacy=zarzadzajacy,
+        akcja_payload={
+            "typ": "dodaj_odznake",
+            "log_linia": blok_dodania,
+            "cofniecia": [{
+                "akcja": "usun_nowy",
+                "nowy_numer": numer_czysty,
+            }],
+        },
+        kolor=KOLOR_LSC_ZIELONY,
+    )
+
   log_linia = f"+ {numer_czysty} {osoba_czysty}"
   await wyslij_log_komendy(
       guild,
@@ -2881,30 +2984,6 @@ async def dodaj_odznake_do_listy(
       f"✅ Dodano `{log_linia}` ({tekst_rangi}) do listy odznak.",
       tekst_rangi,
   )
-
-
-def zbuduj_embed_oczekujacej_zmiany_odznaki(
-    tytul_akcji: str,
-    blok_zmian: str,
-    wywolujacy: discord.Member,
-    kolor: discord.Color = KOLOR_LSC_ZLOTO,
-) -> discord.Embed:
-  opis = (
-      f"```text\n{blok_zmian}\n```"
-      "📌 · **Status:** Lista odznak została już zaktualizowana\n"
-      "👇 · Kliknij **Potwierdź zmianę w grze**, gdy przeniesiesz odznakę w"
-      " grze (lub **Anuluj**, aby cofnąć zmianę).\n"
-      f"{LINIA_ODZNAKI_KOMPAKT}\n"
-      f"🛡️ · **Wystawił:** **{czysta_wartosc_kodu(wywolujacy.display_name)}**"
-  )
-  embed = discord.Embed(
-      title=f"🔧 LSC 🔧 | {tytul_akcji}",
-      description=opis,
-      color=kolor,
-      timestamp=datetime.now(timezone.utc),
-  )
-  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Potwierdzenia w Grze")
-  return embed
 
 
 def zbuduj_embed_zmiany_kadrowej(
@@ -2932,18 +3011,108 @@ def zbuduj_embed_zmiany_kadrowej(
   return embed_aw
 
 
+def _format_pozycji_do_podsumowania(
+    pozycja: dict,
+    member: discord.Member | None,
+    zarzadzajacy: discord.Member,
+) -> str:
+  osoba_nazwa = str(pozycja.get("osoba") or "").strip()
+  czysty_nick = osoba_nazwa.replace("`", "'").replace("*", "").strip()
+  wzmianka = (
+      member.mention
+      if member
+      else (
+          f"<@{pozycja['user_id']}>"
+          if pozycja.get("user_id")
+          else f"**{czysty_nick}**"
+      )
+  )
+  stary_numer = str(pozycja.get("stary_numer") or "").strip()
+  nowy_numer = str(pozycja.get("nowy_numer") or "").strip()
+  zmienia_odznake = bool(pozycja.get("zmienia_odznake", True))
+  powod = czysta_wartosc_kodu(str(pozycja.get("powod") or "Brak"))
+
+  if not zmienia_odznake or not nowy_numer:
+    odznaka_txt = (
+        f"Odznaka bez zmian (`[{stary_numer}]`)"
+        if stary_numer
+        else "Odznaka bez zmian"
+    )
+  elif stary_numer and stary_numer != nowy_numer:
+    odznaka_txt = f"Odznaka `[{stary_numer}]` na `[{nowy_numer}]`"
+  else:
+    odznaka_txt = f"Odznaka `[{nowy_numer}]`"
+
+  return (
+      f"- {wzmianka} (**{czysty_nick}**) — {odznaka_txt} · *Powód: {powod}*\n"
+      f"- Decyzja {zarzadzajacy.mention} *"
+  )
+
+
+def zbuduj_embed_podsumowania_kadrowego(
+    linie_awanse: list[str],
+    linie_degrady: list[str],
+    linie_loty: list[str],
+    zatwierdzil: discord.Member,
+) -> discord.Embed:
+  sekcje: list[str] = []
+
+  if linie_awanse:
+    sekcje.append(
+        "⬆️ **AWANSE**\n"
+        f"{LINIA_SZEROKA}\n"
+        + "\n\n".join(linie_awanse)
+    )
+
+  if linie_degrady:
+    sekcje.append(
+        "⬇️ **DEGRADY**\n"
+        f"{LINIA_SZEROKA}\n"
+        + "\n\n".join(linie_degrady)
+    )
+
+  if linie_loty:
+    sekcje.append(
+        "➖ **LOTY**\n"
+        f"{LINIA_SZEROKA}\n"
+        + "\n\n".join(linie_loty)
+    )
+
+  sekcje.append(
+      "📋 **DODATKOWE INFORMACJE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Zatwierdził:** {format_tylko_ping(zatwierdzil)}"
+  )
+
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × NIEDZIELNE PODSUMOWANIE KADROWE",
+      description="\n\n".join(sekcje),
+      color=KOLOR_LSC_NIEBIESKI,
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.set_footer(
+      text="🔧 LSC 🔧 | OsloRP × NIEDZIELNE PODSUMOWANIE KADROWE"
+  )
+  return embed
+
+
 async def zastosuj_zmiane_kadrowa_bez_listy_odznak(
     guild: discord.Guild,
     pozycja: dict,
     zarzadzajacy: discord.Member,
-) -> tuple[str, str]:
+) -> tuple[str, str, str, discord.Member | None]:
   typ = str(pozycja.get("typ", "awans")).lower()
   nowy_stopien_key = str(pozycja.get("nowy_stopien_key", ""))
   nowy_stopien = next(
       (s for s in STOPIE_HIERARCHIA if s["key"] == nowy_stopien_key), None
   )
   if not nowy_stopien:
-    return ("⚠️ Nieznany stopień docelowy", "• Błąd konfiguracji stopnia")
+    return (
+        "⚠️ Nieznany stopień docelowy",
+        "• Błąd konfiguracji stopnia",
+        "• Błąd konfiguracji stopnia",
+        None,
+    )
 
   stary_stopien_nazwa = str(pozycja.get("stary_stopien_nazwa") or "Brak")
   nowy_stopien_nazwa = str(nowy_stopien["nazwa"])
@@ -3070,11 +3239,14 @@ async def zastosuj_zmiane_kadrowa_bez_listy_odznak(
       f"↳ **Odznaka:** {nr_opis}\n"
       f"↳ **Powód:** *{powod}*"
   )
+  linia_podsumowanie = _format_pozycji_do_podsumowania(
+      pozycja, member, zarzadzajacy
+  )
   skrot_log = (
       f"{etykieta_typ}: {osoba_nazwa} ({stary_stopien_nazwa} ->"
       f" {nowy_stopien_nazwa}, {nr_opis}, {info_role})"
   )
-  return skrot_log, linia_awanse
+  return skrot_log, linia_awanse, linia_podsumowanie, member
 
 
 def _zastosuj_pozycje_kadrowe_w_stanie(
@@ -3555,35 +3727,6 @@ class PotwierdzZmianeOdznakiView(discord.ui.View):
       pass
 
 
-async def wyslij_oczekujaca_zmiane_odznaki(
-    guild: discord.Guild,
-    stan: dict,
-    tytul_akcji: str,
-    blok_zmian: str,
-    wywolujacy: discord.Member,
-    akcja_payload: dict,
-    kolor: discord.Color = KOLOR_LSC_ZLOTO,
-) -> bool:
-  ch = guild.get_channel(KANAL_POTWIERDZEN_W_GRZE_ID)
-  if not isinstance(ch, discord.TextChannel):
-    return False
-
-  embed = zbuduj_embed_oczekujacej_zmiany_odznaki(
-      tytul_akcji=tytul_akcji,
-      blok_zmian=blok_zmian,
-      wywolujacy=wywolujacy,
-      kolor=kolor,
-  )
-  msg = await ch.send(
-      embed=embed,
-      view=PotwierdzZmianeOdznakiView(),
-      allowed_mentions=discord.AllowedMentions.none(),
-  )
-  stan.setdefault("oczekujace", {})[str(msg.id)] = akcja_payload
-  await zapisz_stan_odznak_async(stan)
-  return True
-
-
 async def _przygotuj_pozycje_kadrowa(
     guild: discord.Guild,
     stan: dict,
@@ -3812,8 +3955,10 @@ async def awans_cmd(
     await interaction.followup.send(err, ephemeral=True)
     return
 
-  skrot_log, linia_awanse = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
-      interaction.guild, payload, interaction.user
+  skrot_log, linia_awanse, _, _ = (
+      await zastosuj_zmiane_kadrowa_bez_listy_odznak(
+          interaction.guild, payload, interaction.user
+      )
   )
 
   wyslano_potw = False
@@ -3917,8 +4062,10 @@ async def degrad_cmd(
     await interaction.followup.send(err, ephemeral=True)
     return
 
-  skrot_log, linia_awanse = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
-      interaction.guild, payload, interaction.user
+  skrot_log, linia_awanse, _, _ = (
+      await zastosuj_zmiane_kadrowa_bez_listy_odznak(
+          interaction.guild, payload, interaction.user
+      )
   )
 
   wyslano_potw = False
@@ -4047,21 +4194,48 @@ async def zwolnienie_cmd(
   )
 
   stan = await wczytaj_stan_odznak_async()
-  zmieniono_odznaki = False
+  usuniete_wpisy_zwolnienie: list[tuple[str, dict]] = []
   for sec_key, lista in list(stan.get("wpisy", {}).items()):
-    nowa_lista = [
-        w
-        for w in lista
-        if w.get("user_id") != autor_id
-        and _normalizuj_nazwe(str(w.get("osoba", "")))
-        != _normalizuj_nazwe(autor_nazwa)
-    ]
+    nowa_lista = []
+    for w in lista:
+      if w.get("user_id") == autor_id or _normalizuj_nazwe(
+          str(w.get("osoba", ""))
+      ) == _normalizuj_nazwe(autor_nazwa):
+        usuniete_wpisy_zwolnienie.append((sec_key, dict(w)))
+      else:
+        nowa_lista.append(w)
     if len(nowa_lista) != len(lista):
       stan["wpisy"][sec_key] = nowa_lista
-      zmieniono_odznaki = True
-  if zmieniono_odznaki:
+
+  wyslano_potw_odznaki = False
+  if usuniete_wpisy_zwolnienie:
     await zapisz_stan_odznak_async(stan)
     await synchronizuj_embed_odznak(interaction.guild, stan)
+
+    linie_usuniec = [
+        f"- {wp['numer']} {wp['osoba']}" for _, wp in usuniete_wpisy_zwolnienie
+    ]
+    cofniecia_zwolnienie = [
+        {
+            "akcja": "przywroc_wpis",
+            "sek_key": s_key,
+            "wpis": wp,
+        }
+        for s_key, wp in usuniete_wpisy_zwolnienie
+    ]
+    wyslano_potw_odznaki = await wyslij_oczekujaca_zmiane_odznaki(
+        interaction.guild,
+        stan,
+        tytul_akcji="USUNIĘCIE ODZNAKI (ZWOLNIENIE)",
+        blok_zmian="\n".join(linie_usuniec),
+        wywolujacy=interaction.user,
+        akcja_payload={
+            "typ": "usun_zwolnienie",
+            "log_linia": ", ".join(linie_usuniec),
+            "cofniecia": cofniecia_zwolnienie,
+        },
+        kolor=KOLOR_LSC_CZERWONY,
+    )
 
   kick_info = ""
   try:
@@ -4078,13 +4252,26 @@ async def zwolnienie_cmd(
         " uprawnień)."
     )
 
+  pierwszy_nr_zwolnienia = (
+      str(usuniete_wpisy_zwolnienie[0][1].get("numer") or "")
+      if usuniete_wpisy_zwolnienie
+      else None
+  )
+  wpis_zwolnienia_format = format_wpis_loty_zwolnienie(
+      tytul_akcji="Zwolnienie",
+      member=target,
+      nazwa_osoby=autor_nazwa,
+      user_id=autor_id,
+      numer_odznaki=pierwszy_nr_zwolnienia,
+      powod=powod_czysty,
+  )
+
   embed_lot = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × LOTY / ZWOLNIENIA",
       description=(
           "🚪 **ZWOLNIENIA Z LSC**\n"
           f"{LINIA_SZEROKA}\n"
-          f"🚪 **ZWOLNIENIE** · **{autor_nazwa}** (`{autor_id}`) | Powód:"
-          f" *{powod_czysty}*\n\n"
+          f"{wpis_zwolnienia_format}\n\n"
           "📋 **DODATKOWE INFORMACJE**\n"
           f"{LINIA_SZEROKA}\n"
           f"👑 · **Wykonał:** {format_tylko_ping(interaction.user)}"
@@ -4093,22 +4280,31 @@ async def zwolnienie_cmd(
       timestamp=datetime.now(timezone.utc),
   )
   embed_lot.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Awanse i Degrady")
-  await wyslij_do_kanalu_awansow(interaction.guild, embed_lot)
+  await wyslij_do_kanalu_awansow(
+      interaction.guild, embed_lot, ghost_ping_content=f"<@{autor_id}>"
+  )
 
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
       "zwolnienie",
-      f"{kick_info} | Ticket: `#{nazwa_kanalu}` | Powód: `{powod_czysty}`",
+      f"{kick_info} | Ticket: `#{nazwa_kanalu}` | Powód: `{powod_czysty}`"
+      f" | Potw. odznaki: `{wyslano_potw_odznaki}`",
   )
 
+  info_odznaka = (
+      "\n🏷️ Usunięto odznakę z listy i wysłano potwierdzenie na kanał zmian"
+      " w grze."
+      if wyslano_potw_odznaki
+      else ""
+  )
   info_ticket = (
       f"\n🗑️ Usuwam ticket `#{nazwa_kanalu}` za 2 sekundy..."
       if ticket_do_usuniecia
       else ""
   )
   await interaction.response.send_message(
-      f"✅ {kick_info}{info_ticket}",
+      f"✅ {kick_info}{info_odznaka}{info_ticket}",
       ephemeral=True,
   )
 
@@ -4172,11 +4368,15 @@ async def podsumowanie_cmd(
 
   stan = await wczytaj_stan_odznak_async()
   wykluczone_numery: set[str] = set()
-  linie_awanse: list[str] = []
-  loty_wykonane: list[str] = []
+  linie_podsum_awanse: list[str] = []
+  linie_podsum_degrady: list[str] = []
+  linie_podsum_loty: list[str] = []
+  loty_wykonane_count = 0
+  loty_pingi_id: list[int] = []
   bledy: list[str] = []
   pozycje_do_odznak: list[dict] = []
   linie_podgladu_odznak: list[str] = []
+  usuniete_wpisy_loty: list[tuple[str, dict]] = []
   pingowane_id: list[int] = []
   zmiany_kadrowe_liczba = 0
   zmieniono_stan_odznak = False
@@ -4211,10 +4411,10 @@ async def podsumowanie_cmd(
         bledy.append(err_p or f"❌ Błąd przy awansie **{member.display_name}**")
         continue
 
-      _, linia_aw = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
+      _, _, linia_podsum, _ = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
           interaction.guild, payload_p, interaction.user
       )
-      linie_awanse.append(linia_aw)
+      linie_podsum_awanse.append(linia_podsum)
       zmiany_kadrowe_liczba += 1
       if payload_p.get("user_id"):
         pingowane_id.append(int(payload_p["user_id"]))
@@ -4254,10 +4454,10 @@ async def podsumowanie_cmd(
         bledy.append(err_p or f"❌ Błąd przy degradzie **{member.display_name}**")
         continue
 
-      _, linia_aw = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
+      _, _, linia_podsum, _ = await zastosuj_zmiane_kadrowa_bez_listy_odznak(
           interaction.guild, payload_p, interaction.user
       )
-      linie_awanse.append(linia_aw)
+      linie_podsum_degrady.append(linia_podsum)
       zmiany_kadrowe_liczba += 1
       if payload_p.get("user_id"):
         pingowane_id.append(int(payload_p["user_id"]))
@@ -4273,19 +4473,24 @@ async def podsumowanie_cmd(
       bledy.append("⚠️ Nie znaleziono żadnych osób w polu **loty**.")
     for czlonek_lot in members_lot:
       nazwa_lot = czlonek_lot.display_name
+      czysty_lot = nazwa_lot.replace("`", "'").replace("*", "").strip()
       id_lot = czlonek_lot.id
       ticket_lot = await znajdz_ticket_pracownika(
           interaction.guild, czlonek_lot, nazwa_lot
       )
 
+      nr_lot_odznaki: str | None = None
       for sec_key, wp_lista in list(stan.get("wpisy", {}).items()):
-        nowa_wp = [
-            w
-            for w in wp_lista
-            if w.get("user_id") != id_lot
-            and _normalizuj_nazwe(str(w.get("osoba", "")))
-            != _normalizuj_nazwe(nazwa_lot)
-        ]
+        nowa_wp = []
+        for w in wp_lista:
+          if w.get("user_id") == id_lot or _normalizuj_nazwe(
+              str(w.get("osoba", ""))
+          ) == _normalizuj_nazwe(nazwa_lot):
+            usuniete_wpisy_loty.append((sec_key, dict(w)))
+            if not nr_lot_odznaki:
+              nr_lot_odznaki = str(w.get("numer") or "")
+          else:
+            nowa_wp.append(w)
         if len(nowa_wp) != len(wp_lista):
           stan["wpisy"][sec_key] = nowa_wp
           zmieniono_stan_odznak = True
@@ -4307,9 +4512,17 @@ async def podsumowanie_cmd(
                 f"Podsumowanie LSC (lota) — {interaction.user.display_name}"
             )
         )
-        loty_wykonane.append(
-            f"🚪 **LOTA** · **{nazwa_lot}** (`{id_lot}`) | Powód:"
-            " *Podsumowanie niedzielne*"
+        loty_pingi_id.append(id_lot)
+        loty_wykonane_count += 1
+        odznaka_lot_txt = (
+            f"Odznaka `- [{nr_lot_odznaki}]`"
+            if nr_lot_odznaki
+            else "Odznaka `brak`"
+        )
+        linie_podsum_loty.append(
+            f"- {czlonek_lot.mention} (**{czysty_lot}**) —"
+            f" {odznaka_lot_txt} · *Powód: Podsumowanie niedzielne*\n"
+            f"- Decyzja {interaction.user.mention} *"
         )
       except discord.Forbidden:
         bledy.append(
@@ -4343,37 +4556,49 @@ async def podsumowanie_cmd(
         kolor=KOLOR_LSC_NIEBIESKI,
     )
 
-  if linie_awanse:
-    embed_aw = zbuduj_embed_zmiany_kadrowej(
-        tytul_embeda="🔧 LSC 🔧 | OsloRP × NIEDZIELNE PODSUMOWANIE KADROWE",
-        linie_awanse=linie_awanse,
-        zatwierdzil=interaction.user,
-        kolor=KOLOR_LSC_NIEBIESKI,
-    )
-    ghost_ping_podsumowanie = zbuduj_pingi_z_id(pingowane_id)
-    await wyslij_do_kanalu_awansow(
+  wyslano_potw_loty = False
+  if usuniete_wpisy_loty:
+    linie_usuniec_loty = [
+        f"- {wp['numer']} {wp['osoba']}" for _, wp in usuniete_wpisy_loty
+    ]
+    cofniecia_loty = [
+        {
+            "akcja": "przywroc_wpis",
+            "sek_key": s_key,
+            "wpis": wp,
+        }
+        for s_key, wp in usuniete_wpisy_loty
+    ]
+    wyslano_potw_loty = await wyslij_oczekujaca_zmiane_odznaki(
         interaction.guild,
-        embed_aw,
-        ghost_ping_content=ghost_ping_podsumowanie,
+        stan,
+        tytul_akcji="USUNIĘCIE ODZNAKI (LOTY — PODSUMOWANIE)",
+        blok_zmian="\n".join(linie_usuniec_loty),
+        wywolujacy=interaction.user,
+        akcja_payload={
+            "typ": "usun_loty_podsumowanie",
+            "log_linia": ", ".join(linie_usuniec_loty),
+            "cofniecia": cofniecia_loty,
+        },
+        kolor=KOLOR_LSC_CZERWONY,
     )
 
-  if loty_wykonane:
-    embed_loty = discord.Embed(
-        title="🔧 LSC 🔧 | OsloRP × LOTY / ZWOLNIENIA",
-        description=(
-            "🚪 **ZWOLNIENIA Z LSC**\n"
-            f"{LINIA_SZEROKA}\n"
-            + "\n".join(loty_wykonane)
-            + "\n\n"
-            "📋 **DODATKOWE INFORMACJE**\n"
-            f"{LINIA_SZEROKA}\n"
-            f"👑 · **Wykonał:** {format_tylko_ping(interaction.user)}"
-        ),
-        color=KOLOR_LSC_CZERWONY,
-        timestamp=datetime.now(timezone.utc),
+  if linie_podsum_awanse or linie_podsum_degrady or linie_podsum_loty:
+    embed_podsum = zbuduj_embed_podsumowania_kadrowego(
+        linie_awanse=linie_podsum_awanse,
+        linie_degrady=linie_podsum_degrady,
+        linie_loty=linie_podsum_loty,
+        zatwierdzil=interaction.user,
     )
-    embed_loty.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Awanse i Degrady")
-    await wyslij_do_kanalu_awansow(interaction.guild, embed_loty)
+    wszystkie_pingi_id: list[int] = []
+    for uid in pingowane_id + loty_pingi_id:
+      if uid not in wszystkie_pingi_id:
+        wszystkie_pingi_id.append(uid)
+    await wyslij_do_kanalu_awansow(
+        interaction.guild,
+        embed_podsum,
+        ghost_ping_content=zbuduj_pingi_z_id(wszystkie_pingi_id),
+    )
 
   await wyslij_log_komendy(
       interaction.guild,
@@ -4381,19 +4606,25 @@ async def podsumowanie_cmd(
       "podsumowanie",
       (
           f"Zmiany kadrowe: `{zmiany_kadrowe_liczba}` | Loty:"
-          f" `{len(loty_wykonane)}` | Potwierdzenie odznak:"
-          f" `{wyslano_potw_odznak}` | Błędy: `{len(bledy)}`"
+          f" `{loty_wykonane_count}` | Potwierdzenie odznak:"
+          f" `{wyslano_potw_odznak}` | Potw. usunięć (loty):"
+          f" `{wyslano_potw_loty}` | Błędy: `{len(bledy)}`"
       ),
   )
 
   raport_txt = (
       f"✅ Wykonano **{zmiany_kadrowe_liczba}** zmian kadrowych oraz"
-      f" **{len(loty_wykonane)}** lotów."
+      f" **{loty_wykonane_count}** lotów."
   )
   if wyslano_potw_odznak:
     raport_txt += (
         f"\n• Zaktualizowano listę odznak ({len(pozycje_do_odznak)}) i"
         " wysłano potwierdzenie na kanał zmian w grze."
+    )
+  if wyslano_potw_loty:
+    raport_txt += (
+        f"\n• Usunięto odznaki lotów ({len(usuniete_wpisy_loty)}) i wysłano"
+        " potwierdzenie na kanał zmian w grze."
     )
   if bledy:
     raport_txt += "\n\n" + "\n".join(bledy)
@@ -5169,12 +5400,14 @@ async def nadajodznake_cmd(interaction: discord.Interaction, wpis: str):
     )
     return
 
+  # Przy zatrudnianiu/nadaniu odznaki: od razu do listy odznak, bez potwierdzenia na kanale zmian w grze
   _, komunikat, _ = await dodaj_odznake_do_listy(
       guild=interaction.guild,
       zarzadzajacy=interaction.user,
       numer_czysty=numer_czysty,
       osoba_czysty=osoba_czysty,
       zrodlo_komendy="nadajodznake",
+      wyslij_potwierdzenie_w_grze=False,
   )
   await interaction.response.send_message(
       komunikat,
