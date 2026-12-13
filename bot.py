@@ -571,7 +571,7 @@ async def wyslij_do_kanalu_awansow(
       await ch.send(
           embed=embed,
           allowed_mentions=discord.AllowedMentions(
-              users=True, roles=False, everyone=False
+              users=True, roles=True, everyone=False
           ),
       )
     except Exception as e:
@@ -3033,19 +3033,20 @@ def _format_pozycji_do_podsumowania(
   powod = czysta_wartosc_kodu(str(pozycja.get("powod") or "Brak"))
 
   if not zmienia_odznake or not nowy_numer:
-    odznaka_txt = (
-        f"Odznaka bez zmian (`[{stary_numer}]`)"
+    odznaka_linia = (
+        f"Odznaka bez zmian [{stary_numer}]"
         if stary_numer
         else "Odznaka bez zmian"
     )
   elif stary_numer and stary_numer != nowy_numer:
-    odznaka_txt = f"Odznaka `[{stary_numer}]` na `[{nowy_numer}]`"
+    odznaka_linia = f"Odznaka [{stary_numer}] na [{nowy_numer}]"
   else:
-    odznaka_txt = f"Odznaka `[{nowy_numer}]`"
+    odznaka_linia = f"Odznaka [{nowy_numer}]"
 
   return (
-      f"- {wzmianka} (**{czysty_nick}**) — {odznaka_txt} · *Powód: {powod}*\n"
-      f"- Decyzja {zarzadzajacy.mention} *"
+      f"- {wzmianka} ({czysty_nick})\n"
+      f"- {odznaka_linia}\n"
+      f"- Powód: {powod}"
   )
 
 
@@ -3081,7 +3082,7 @@ def zbuduj_embed_podsumowania_kadrowego(
   sekcje.append(
       "📋 **DODATKOWE INFORMACJE**\n"
       f"{LINIA_SZEROKA}\n"
-      f"👑 · **Zatwierdził:** {format_tylko_ping(zatwierdzil)}"
+      f"👑 · **Decyzja:** <@&{ROL_PING_ZARZAD_ID}>"
   )
 
   embed = discord.Embed(
@@ -4515,14 +4516,14 @@ async def podsumowanie_cmd(
         loty_pingi_id.append(id_lot)
         loty_wykonane_count += 1
         odznaka_lot_txt = (
-            f"Odznaka `- [{nr_lot_odznaki}]`"
+            f"Odznaka [{nr_lot_odznaki}]"
             if nr_lot_odznaki
-            else "Odznaka `brak`"
+            else "Odznaka brak"
         )
         linie_podsum_loty.append(
-            f"- {czlonek_lot.mention} (**{czysty_lot}**) —"
-            f" {odznaka_lot_txt} · *Powód: Podsumowanie niedzielne*\n"
-            f"- Decyzja {interaction.user.mention} *"
+            f"- {czlonek_lot.mention} ({czysty_lot})\n"
+            f"- {odznaka_lot_txt}\n"
+            f"- Powód: Podsumowanie niedzielne"
         )
       except discord.Forbidden:
         bledy.append(
