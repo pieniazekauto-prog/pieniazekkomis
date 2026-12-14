@@ -1447,8 +1447,8 @@ class NadajJobOdznakaModal(
     discord.ui.Modal, title="Nadanie JOB i Odznaki — LSC"
 ):
   numer_odznaki = discord.ui.TextInput(
-      label="Numer odznaki (np. 180)",
-      placeholder="np. 180",
+      label="Przydziel Numer Odznaki Od [149] do [200]",
+      placeholder="np. 150",
       required=True,
       max_length=20,
   )
@@ -1488,6 +1488,7 @@ class NadajJobOdznakaModal(
     msg_ref = self.panel_message or interaction.message
     target = await znajdz_autora_ticketu(interaction.channel, msg_ref)
     osoba_wpis = _wyciagnij_ic_z_ticketu(interaction.channel, msg_ref, target)
+    osoba_czysta = czysta_wartosc_kodu(osoba_wpis)
 
     nadane_role: list[str] = []
     bledy_rol: list[str] = []
@@ -1525,11 +1526,19 @@ class NadajJobOdznakaModal(
     else:
       bledy_rol.append("Nie znaleziono pracownika na tym tickecie")
 
-    await interaction.channel.send(
-        content=f"# Nowa Odznaka {odznaka}",
-        allowed_mentions=discord.AllowedMentions(
-            users=False, roles=False, everyone=False
+    embed_nowa_odznaka = discord.Embed(
+        description=(
+            f"### {osoba_czysta}\n## Nowa Przydzielona Odznaka [{odznaka}]"
         ),
+        color=KOLOR_LSC_FIOLET,
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed_nowa_odznaka.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Odznaki")
+    wymus_max_szerokosc_embeda(embed_nowa_odznaka)
+
+    await interaction.channel.send(
+        embed=embed_nowa_odznaka,
+        allowed_mentions=discord.AllowedMentions.none(),
     )
 
     _, msg_odznaka, _ = await dodaj_odznake_do_listy(
@@ -1560,7 +1569,7 @@ class NadajJobOdznakaModal(
         interaction.user,
         "nadaj_job",
         (
-            f"Odznaka: `{odznaka}` | Osoba (z ticketu): `{osoba_wpis}` |"
+            f"Odznaka: `[{odznaka}]` | Osoba (z ticketu): `{osoba_wpis}` |"
             f" Ticket: `{nowa_nazwa_ticketu}` | Role:"
             f" `{', '.join(str(r) for r in ROLE_JOB_RAPORT)}`"
         ),
@@ -1571,7 +1580,7 @@ class NadajJobOdznakaModal(
     )
     info_blad = f"\n⚠️ Uwaga: {'; '.join(bledy_rol)}" if bledy_rol else ""
     await interaction.response.send_message(
-        f"✅ Wysłano **`# Nowa Odznaka {odznaka}`** dla **`{osoba_wpis}`**"
+        f"✅ Wysłano embed dla **`{osoba_czysta}`** (**`[{odznaka}]`**)"
         f" oraz przetworzono role JOB ({podsumowanie_rol}).\n"
         f"{msg_odznaka}\n{info_nazwa}{info_blad}",
         ephemeral=True,
@@ -1952,7 +1961,11 @@ class PanelRaportuTicketuView(discord.ui.View):
       await interaction.message.edit(view=self)
 
     await interaction.response.send_message(
-        f"✅ {interaction.user.mention} przejął ten raport.", ephemeral=False
+        content=f"## Ticket Przejęty Przez {interaction.user.mention} ✅",
+        ephemeral=False,
+        allowed_mentions=discord.AllowedMentions(
+            users=True, roles=False, everyone=False
+        ),
     )
 
   @discord.ui.button(
@@ -2028,7 +2041,11 @@ class PanelAkcjiTicketuView(discord.ui.View):
       await interaction.message.edit(view=self)
 
     await interaction.response.send_message(
-        f"✅ {interaction.user.mention} przejął ten ticket.", ephemeral=False
+        content=f"## Ticket Przejęty Przez {interaction.user.mention} ✅",
+        ephemeral=False,
+        allowed_mentions=discord.AllowedMentions(
+            users=True, roles=False, everyone=False
+        ),
     )
 
   @discord.ui.button(
@@ -6074,8 +6091,10 @@ async def ticket_remove_cmd(
 @bot.tree.command(
     name="rename", description="[Zarząd] Zmień nazwę obecnego ticketu"
 )
-@app_commands.describe(nazwa="Nowa nazwa ticketu")
-async def ticket_rename_cmd(interaction: discord.Interaction, nazwa: str):
+@app_commands.describe(nowa_nazwa="Nowa nazwa kanału/ticketu")
+async def ticket_rename_cmd(
+    interaction: discord.Interaction, nowa_nazwa: str
+):
   if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
         "❌ Brak uprawnień!", ephemeral=True
@@ -6083,10 +6102,10 @@ async def ticket_rename_cmd(interaction: discord.Interaction, nazwa: str):
     return
   if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
     return
-  czysta = normalizuj_nazwe_ticketu(nazwa)
+  czysta = normalizuj_nazwe_ticketu(nowa_nazwa)
   if not czysta:
     await interaction.response.send_message(
-        "❌ Podaj poprawną nazwę.", ephemeral=True
+        "❌ Niepoprawna nazwa.", ephemeral=True
     )
     return
   await interaction.channel.edit(name=czysta)
@@ -6094,15 +6113,15 @@ async def ticket_rename_cmd(interaction: discord.Interaction, nazwa: str):
       interaction.guild,
       interaction.user,
       "rename",
-      f"Zmieniono nazwę kanału na `{czysta}`",
+      f"Zmieniono nazwę ticketu na `{czysta}`",
   )
   await interaction.response.send_message(
-      f"✅ Zmieniono nazwę ticketu na **`{czysta}`**.", ephemeral=True
+      f"✅ Zmieniono nazwę na **`{czysta}`**.", ephemeral=True
   )
 
 
 @bot.tree.command(
-    name="close", description="[Zarząd] Zamknij i usuń obecny ticket"
+    name="close", description="[Zarząd] Zamknij obecny ticket (podwójne potwierdzenie)"
 )
 async def ticket_close_cmd(interaction: discord.Interaction):
   if not czy_zarzad(interaction.user):
@@ -6111,6 +6130,9 @@ async def ticket_close_cmd(interaction: discord.Interaction):
     )
     return
   if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Komenda działa tylko na kanale lub wątku ticketu.", ephemeral=True
+    )
     return
   await interaction.response.send_message(
       "⚠️ **Pierwsze potwierdzenie (1/2):** Czy chcesz zamknąć ten ticket?",
@@ -6119,15 +6141,40 @@ async def ticket_close_cmd(interaction: discord.Interaction):
   )
 
 
+@bot.tree.error
+async def on_app_command_error(
+    interaction: discord.Interaction, error: app_commands.AppCommandError
+):
+  if isinstance(error, app_commands.CommandInvokeError):
+    print(f"Błąd komendy slash: {error.original}")
+  else:
+    print(f"Błąd komendy slash: {error}")
+
+  if not interaction.response.is_done():
+    try:
+      await interaction.response.send_message(
+          "❌ Wystąpił błąd podczas wykonywania komendy.", ephemeral=True
+      )
+    except Exception:
+      pass
+  else:
+    try:
+      await interaction.followup.send(
+          "❌ Wystąpił błąd podczas wykonywania komendy.", ephemeral=True
+      )
+    except Exception:
+      pass
+
+
 # ==============================================================================
-# 9. START BOTA + SERWERA WWW
+# 9. START BOTA + FLASK
 # ==============================================================================
 if __name__ == "__main__":
-  keep_alive()
   token = os.getenv("DISCORD_TOKEN")
   if not token:
     raise RuntimeError(
-        "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją na hostingu"
-        " przed uruchomieniem."
+        "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją w Render ->"
+        " Environment."
     )
+  keep_alive()
   bot.run(token)
