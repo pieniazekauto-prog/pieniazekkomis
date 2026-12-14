@@ -1313,6 +1313,37 @@ def _wyciagnij_id_z_tekstu(tekst: str | None) -> int | None:
   return None
 
 
+def _wyciagnij_ic_z_ticketu(
+    channel: discord.TextChannel | discord.Thread,
+    message: discord.Message | None,
+    target: discord.Member | None,
+) -> str:
+  """Pobiera Imię i nazwisko IC z tematu kanału, embeda panelu lub nicku pracownika."""
+  if isinstance(channel, discord.TextChannel) and channel.topic:
+    m = re.search(r"\|\s*IC:\s*(.+)$", channel.topic.strip())
+    if m and m.group(1).strip():
+      return re.sub(r"\s+", " ", m.group(1).strip())
+
+  if message:
+    for emb in message.embeds:
+      for field in emb.fields:
+        if "imię i nazwisko" in (field.name or "").lower():
+          czyste = (field.value or "").replace("`", "").strip()
+          if czyste:
+            return re.sub(r"\s+", " ", czyste)
+
+  if target:
+    czysty_nick = re.sub(r"^\[[^\]]+\]\s*", "", target.display_name).strip()
+    if czysty_nick:
+      return re.sub(r"\s+", " ", czysty_nick)
+
+  bez_prefiksu = re.sub(
+      r"^(?:raport|skarga|zarzad|\d+)\s*[-–—]\s*", "", channel.name, flags=re.I
+  )
+  slowa = [s.capitalize() for s in bez_prefiksu.split("-") if s]
+  return " ".join(slowa) if slowa else "Pracownik"
+
+
 async def znajdz_autora_ticketu(
     channel: discord.TextChannel | discord.Thread,
     message: discord.Message | None,
@@ -1413,19 +1444,13 @@ async def znajdz_ticket_pracownika(
 
 
 class NadajJobOdznakaModal(
-    discord.ui.Modal, title="Nadanie JOB, Odznaki i Nazwy Ticketu"
+    discord.ui.Modal, title="Nadanie JOB i Odznaki — LSC"
 ):
   numer_odznaki = discord.ui.TextInput(
       label="Numer odznaki (np. 180)",
       placeholder="np. 180",
       required=True,
       max_length=20,
-  )
-  imie_nazwisko = discord.ui.TextInput(
-      label="Imię i nazwisko (np. Marcin podolog)",
-      placeholder="np. Marcin podolog",
-      required=True,
-      max_length=80,
   )
 
   def __init__(self, panel_message: discord.Message | None = None):
@@ -1453,17 +1478,16 @@ class NadajJobOdznakaModal(
       return
 
     odznaka = self.numer_odznaki.value.strip().strip("[]")
-    osoba_wpis = re.sub(r"\s+", " ", self.imie_nazwisko.value.strip())
-    if not odznaka or not osoba_wpis:
+    if not odznaka:
       await interaction.response.send_message(
-          "❌ Podaj poprawny **numer odznaki** oraz **imię i nazwisko**.",
+          "❌ Podaj poprawny **numer odznaki**.",
           ephemeral=True,
       )
       return
 
-    target = await znajdz_autora_ticketu(
-        interaction.channel, self.panel_message or interaction.message
-    )
+    msg_ref = self.panel_message or interaction.message
+    target = await znajdz_autora_ticketu(interaction.channel, msg_ref)
+    osoba_wpis = _wyciagnij_ic_z_ticketu(interaction.channel, msg_ref, target)
 
     nadane_role: list[str] = []
     bledy_rol: list[str] = []
@@ -1489,6 +1513,15 @@ class NadajJobOdznakaModal(
           )
         except discord.Forbidden:
           bledy_rol.append("Brak uprawnień bota do nadania ról")
+
+      nowy_nick = zbuduj_nick_pracownika(odznaka, osoba_wpis)
+      try:
+        await target.edit(
+            nick=nowy_nick,
+            reason=f"Nadanie JOB (odznaka [{odznaka}])",
+        )
+      except discord.Forbidden:
+        pass
     else:
       bledy_rol.append("Nie znaleziono pracownika na tym tickecie")
 
@@ -1499,7 +1532,6 @@ class NadajJobOdznakaModal(
         ),
     )
 
-    # Przy zatrudnianiu: od razu do listy odznak, bez wysyłania na kanał potwierdzeń w grze
     _, msg_odznaka, _ = await dodaj_odznake_do_listy(
         guild=interaction.guild,
         zarzadzajacy=interaction.user,
@@ -1528,8 +1560,8 @@ class NadajJobOdznakaModal(
         interaction.user,
         "nadaj_job",
         (
-            f"Odznaka: `{odznaka}` | Osoba: `{osoba_wpis}` | Ticket:"
-            f" `{nowa_nazwa_ticketu}` | Role:"
+            f"Odznaka: `{odznaka}` | Osoba (z ticketu): `{osoba_wpis}` |"
+            f" Ticket: `{nowa_nazwa_ticketu}` | Role:"
             f" `{', '.join(str(r) for r in ROLE_JOB_RAPORT)}`"
         ),
     )
@@ -1539,8 +1571,9 @@ class NadajJobOdznakaModal(
     )
     info_blad = f"\n⚠️ Uwaga: {'; '.join(bledy_rol)}" if bledy_rol else ""
     await interaction.response.send_message(
-        f"✅ Wysłano **`# Nowa Odznaka {odznaka}`** oraz przetworzono role JOB"
-        f" ({podsumowanie_rol}).\n{msg_odznaka}\n{info_nazwa}{info_blad}",
+        f"✅ Wysłano **`# Nowa Odznaka {odznaka}`** dla **`{osoba_wpis}`**"
+        f" oraz przetworzono role JOB ({podsumowanie_rol}).\n"
+        f"{msg_odznaka}\n{info_nazwa}{info_blad}",
         ephemeral=True,
     )
 
@@ -5401,7 +5434,6 @@ async def nadajodznake_cmd(interaction: discord.Interaction, wpis: str):
     )
     return
 
-  # Przy zatrudnianiu/nadaniu odznaki: od razu do listy odznak, bez potwierdzenia na kanale zmian w grze
   _, komunikat, _ = await dodaj_odznake_do_listy(
       guild=interaction.guild,
       zarzadzajacy=interaction.user,
@@ -5643,7 +5675,7 @@ async def zmien_dane_cmd(
   if not interaction.guild:
     return
 
-  numer_czysty = odznaka.strip()
+  numer_czysty = odznaka.strip().strip("[]")
   osoba_czysty = nowa_osoba.strip()
   if not numer_czysty or not osoba_czysty:
     await interaction.response.send_message(
@@ -5663,11 +5695,56 @@ async def zmien_dane_cmd(
 
   stary_wpis_kopia = dict(item)
   stara_osoba = str(item["osoba"])
+  stary_uid = item.get("user_id")
   dopasowany = znajdz_osobe_na_dc(interaction.guild, osoba_czysty)
   item["osoba"] = osoba_czysty
   item["user_id"] = dopasowany.id if dopasowany else None
   await zapisz_stan_odznak_async(stan)
   await synchronizuj_embed_odznak(interaction.guild, stan)
+
+  czlonek_ticket = dopasowany
+  if not czlonek_ticket and stary_uid:
+    czlonek_ticket = interaction.guild.get_member(int(stary_uid))
+
+  if czlonek_ticket:
+    nowy_nick = zbuduj_nick_pracownika(numer_czysty, osoba_czysty)
+    try:
+      await czlonek_ticket.edit(
+          nick=nowy_nick,
+          reason=f"Zmiana danych przy odznace [{numer_czysty}]",
+      )
+    except discord.Forbidden:
+      pass
+
+  ticket_ch = await znajdz_ticket_pracownika(
+      interaction.guild, czlonek_ticket, osoba_czysty
+  )
+  if not ticket_ch:
+    ticket_ch = await znajdz_ticket_pracownika(
+        interaction.guild, czlonek_ticket, stara_osoba
+    )
+
+  info_ticket = ""
+  if ticket_ch:
+    try:
+      await ticket_ch.send(
+          content=(
+              f"# Nowa Odznaka {numer_czysty}\n"
+              f"✏️ Zmiana danych: **{stara_osoba}** → **{osoba_czysty}**"
+          ),
+          allowed_mentions=discord.AllowedMentions(
+              users=False, roles=False, everyone=False
+          ),
+      )
+      nowa_nazwa_kana = zbuduj_nazwe_ticketu_odznaki(numer_czysty, osoba_czysty)
+      if nowa_nazwa_kana and nowa_nazwa_kana != ticket_ch.name:
+        try:
+          await ticket_ch.edit(name=nowa_nazwa_kana)
+        except discord.Forbidden:
+          pass
+      info_ticket = f"\n🎫 Wysłano wiadomość na ticket {ticket_ch.mention}."
+    except Exception:
+      info_ticket = f"\n⚠️ Nie udało się wysłać wiadomości na {ticket_ch.mention}."
 
   log_linia = f"[{numer_czysty}] {stara_osoba} → {osoba_czysty}"
   wyslano = await wyslij_oczekujaca_zmiane_odznaki(
@@ -5706,7 +5783,7 @@ async def zmien_dane_cmd(
   )
   await interaction.response.send_message(
       f"✅ Zaktualizowano `{log_linia}` na liście odznak i wysłano"
-      " potwierdzenie na kanał zmian w grze.",
+      f" potwierdzenie na kanał zmian w grze.{info_ticket}",
       ephemeral=True,
       allowed_mentions=discord.AllowedMentions.none(),
   )
@@ -6043,14 +6120,14 @@ async def ticket_close_cmd(interaction: discord.Interaction):
 
 
 # ==============================================================================
-# 9. URUCHOMIENIE
+# 9. START BOTA + SERWERA WWW
 # ==============================================================================
-keep_alive()
-
-TOKEN = os.getenv("DISCORD_TOKEN")
-if not TOKEN:
-  print(
-      "❌ Błąd krytyczny: Nie znaleziono zmiennej środowiskowej DISCORD_TOKEN!"
-  )
-else:
-  bot.run(TOKEN)
+if __name__ == "__main__":
+  keep_alive()
+  token = os.getenv("DISCORD_TOKEN")
+  if not token:
+    raise RuntimeError(
+        "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją na hostingu"
+        " przed uruchomieniem."
+    )
+  bot.run(token)
