@@ -291,7 +291,7 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
 # Czas po którym znika ghost ping (w sekundach)
 CZAS_GHOST_PING_SEKUND = 3
 
-# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala)
+# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala, /dywanik, /dywaniktydzien)
 ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
@@ -4165,12 +4165,13 @@ async def dywanik_cmd(
     )
     return
 
-  kto_wzywa_txt = " ".join(pingi_wzywajacych)
-  kogo_txt = " ".join(pingi_wzywanych)
+  kto_wzywa_txt = "\n".join(pingi_wzywajacych)
+  kogo_txt = "\n".join(pingi_wzywanych)
+  ghost_ping = " ".join(pingi_wzywanych)
 
   opis = (
-      f"**Kto Wzywa**: {kto_wzywa_txt}\n"
-      f"**Kogo**: {kogo_txt}\n\n"
+      f"**Kto Wzywa**:\n{kto_wzywa_txt}\n"
+      f"**Kogo**:\n{kogo_txt}\n\n"
       "# Wezwanie na dywanik\n"
       "Masz 15min aby się zjawić lub usprawiedliwić swoją nieobecność\n"
       "<#1551290701705121853>"
@@ -4183,8 +4184,16 @@ async def dywanik_cmd(
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Wezwanie na Dywanik")
   wymus_max_szerokosc_embeda(embed)
 
+  if ghost_ping:
+    ping_msg = await docelowy_kanal.send(
+        content=ghost_ping,
+        allowed_mentions=discord.AllowedMentions(
+            users=True, roles=False, everyone=False
+        ),
+    )
+    asyncio.create_task(_usun_wiadomosc_po_czasie(ping_msg))
+
   await docelowy_kanal.send(
-      content=kogo_txt,
       embed=embed,
       allowed_mentions=discord.AllowedMentions(
           users=True, roles=True, everyone=False
@@ -4194,8 +4203,8 @@ async def dywanik_cmd(
       interaction.guild,
       interaction.user,
       "dywanik",
-      f"Kanał: {docelowy_kanal.mention} | Kto wzywa: {kto_wzywa_txt} |"
-      f" Kogo: {kogo_txt}",
+      f"Kanał: {docelowy_kanal.mention} | Kto wzywa:"
+      f" {', '.join(pingi_wzywajacych)} | Kogo: {', '.join(pingi_wzywanych)}",
   )
   await interaction.response.send_message(
       f"✅ Wysłano wezwanie na dywanik na {docelowy_kanal.mention}.",
@@ -4253,6 +4262,8 @@ async def dywaniktydzien_cmd(
     return
 
   lista_osob_txt = "\n".join(pingi_osob)
+  ghost_ping = " ".join(pingi_osob)
+
   opis = (
       "# WEZWANIE NA DYWANIK\n"
       "### Po spotkaniu zostają:\n\n"
@@ -4267,8 +4278,16 @@ async def dywaniktydzien_cmd(
   embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Wezwanie na Dywanik")
   wymus_max_szerokosc_embeda(embed)
 
+  if ghost_ping:
+    ping_msg = await docelowy_kanal.send(
+        content=ghost_ping,
+        allowed_mentions=discord.AllowedMentions(
+            users=True, roles=False, everyone=False
+        ),
+    )
+    asyncio.create_task(_usun_wiadomosc_po_czasie(ping_msg))
+
   await docelowy_kanal.send(
-      content=" ".join(pingi_osob),
       embed=embed,
       allowed_mentions=discord.AllowedMentions(
           users=True, roles=False, everyone=False
@@ -4278,7 +4297,7 @@ async def dywaniktydzien_cmd(
       interaction.guild,
       interaction.user,
       "dywaniktydzien",
-      f"Kanał: {docelowy_kanal.mention} | Osoby: {' '.join(pingi_osob)}",
+      f"Kanał: {docelowy_kanal.mention} | Osoby: {', '.join(pingi_osob)}",
   )
   await interaction.response.send_message(
       f"✅ Wysłano wezwanie na {docelowy_kanal.mention}.",
@@ -6056,50 +6075,46 @@ async def odznaki_cmd(interaction: discord.Interaction, lista: str):
   await zapisz_stan_odznak_async(stan)
   await synchronizuj_embed_odznak(interaction.guild, stan)
 
-  dodano_lacznie = sum(len(v) for v in nowe_wpisy.values())
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
       "odznaki",
-      (
-          f"Zsynchronizowano {dodano_lacznie} wpisów w"
-          f" {len(stan.get('kolejnosc', []))} sekcjach"
-      ),
+      f"Zsynchronizowano {len(widziane_numery)} unikalnych wpisów odznak"
+      f" (pominięto duplikaty: {len(pominiete_duplikaty)})",
   )
 
-  info_duplikaty = ""
-  if pominiete_duplikaty:
-    info_duplikaty = (
-        "\n⚠️ Pominięto duplikaty numerów:"
-        f" {', '.join(pominiete_duplikaty[:10])}"
-    )
-
+  info_duplikaty = (
+      "\n⚠️ Pominięto duplikaty numerów: " + ", ".join(pominiete_duplikaty[:10])
+      if pominiete_duplikaty
+      else ""
+  )
   await interaction.followup.send(
-      f"✅ Zsynchronizowano listę odznak (**{dodano_lacznie}** wpisów na"
-      f" kanale <#{KANAL_ODZNAKI_ID}>).{info_duplikaty}",
+      f"✅ Zsynchronizowano **{len(widziane_numery)}** wpisów odznak i"
+      f" zapisano w bazie.{info_duplikaty}",
       ephemeral=True,
       allowed_mentions=discord.AllowedMentions.none(),
   )
 
 
 @bot.tree.command(
-    name="odznaki_awanse",
+    name="dodajodznaki",
     description=(
-        "[Zarząd] Grupowe zmiany na liście odznak (- numery, [15] -> [20],"
-        " + nr osoba)"
+        "[Zarząd] Grupowe dodawanie (+), usuwanie (-) i przenoszenie (→) odznak"
     ),
 )
 @app_commands.describe(
     zmiany=(
-        "Wklej linie np. '- 10 11', '[15] -> [20]' lub '+ 185 Jan Kowalski'"
+        "Wklej linie: + [nr] Osoba, - [nr] lub [stary] -> [nowy] / [stary] na"
+        " [nowy]"
     ),
 )
-async def odznaki_awanse_cmd(interaction: discord.Interaction, zmiany: str):
+async def dodajodznaki_cmd(interaction: discord.Interaction, zmiany: str):
   if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
     await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może zarządzać odznakami.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może używać komendy `/dodajodznaki`.",
+        ephemeral=True,
     )
     return
   if not interaction.guild:
@@ -6112,19 +6127,19 @@ async def odznaki_awanse_cmd(interaction: discord.Interaction, zmiany: str):
   )
   if not usuniecia and not przeniesienia and not dodania:
     await interaction.followup.send(
-        "❌ Nie rozpoznano żadnych linii zmian. Użyj np. `- 10 11`, `[15] ->"
-        " [20]` lub `+ 185 Jan Kowalski`.",
+        "❌ Nie rozpoznano żadnych poprawnych linii (`+ nr Osoba`, `- nr` lub"
+        " `stary -> nowy`).",
         ephemeral=True,
     )
     return
 
   stan = await wczytaj_stan_odznak_async()
   podsumowanie, cofniecia = _zastosuj_grupowe_zmiany_w_stanie(
-      interaction.guild,
-      stan,
+      guild=interaction.guild,
+      stan=stan,
       usuniecia_lista=usuniecia,
-      zmiany_lista=[[a, b] for a, b in przeniesienia],
-      dodania_lista=[[a, b] for a, b in dodania],
+      zmiany_lista=[list(p) for p in przeniesienia],
+      dodania_lista=[list(p) for p in dodania],
   )
   await zapisz_stan_odznak_async(stan)
   await synchronizuj_embed_odznak(interaction.guild, stan)
@@ -6132,29 +6147,30 @@ async def odznaki_awanse_cmd(interaction: discord.Interaction, zmiany: str):
   blok_podgladu = _format_podgladu_grupowych_zmian(
       usuniecia, przeniesienia, dodania
   )
-  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
+  wyslano_potw = await wyslij_oczekujaca_zmiane_odznaki(
       interaction.guild,
       stan,
-      tytul_akcji="ZMIANY NA LIŚCIE ODZNAK",
+      tytul_akcji="GRUPOWA ZMIANA ODZNAK",
       blok_zmian=blok_podgladu,
       wywolujacy=interaction.user,
       akcja_payload={
-          "typ": "grupowe_zmiany_odznak",
-          "log_linia": blok_podgladu,
+          "typ": "grupowe_odznaki",
+          "log_linia": podsumowanie,
           "cofniecia": cofniecia,
       },
-      kolor=KOLOR_LSC_NIEBIESKI,
+      kolor=KOLOR_LSC_ZLOTO,
   )
+
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "odznaki_awanse",
-      f"{podsumowanie} | Potwierdzenie wysłane: `{wyslano}`",
+      "dodajodznaki",
+      f"{podsumowanie} | Potwierdzenie wysłane: `{wyslano_potw}`",
   )
 
   info_potw = (
       "Wysłano kartę potwierdzenia na kanał zmian w grze."
-      if wyslano
+      if wyslano_potw
       else "⚠️ Nie udało się wysłać karty potwierdzenia."
   )
   await interaction.followup.send(
@@ -6164,14 +6180,15 @@ async def odznaki_awanse_cmd(interaction: discord.Interaction, zmiany: str):
   )
 
 
+# --- KOMENDY PANELU TICKETÓW ---
 @bot.tree.command(
-    name="tickety_panel",
-    description="[Zarząd] Wyślij na wybrany kanał panel tworzenia ticketów LSC",
+    name="panel_ticketow",
+    description="[Zarząd] Wyślij panel tworzenia ticketów LSC",
 )
 @app_commands.describe(
     kanal="Kanał, na którym ma zostać wysłany panel (domyślnie obecny)"
 )
-async def tickety_panel_cmd(
+async def panel_ticketow_cmd(
     interaction: discord.Interaction, kanal: discord.TextChannel | None = None
 ):
   if not czy_zarzad(interaction.user):
@@ -6186,7 +6203,7 @@ async def tickety_panel_cmd(
   )
   if not isinstance(docelowy, discord.TextChannel):
     await interaction.response.send_message(
-        "❌ Wybierz poprawny kanał tekstowy.", ephemeral=True
+        "❌ Wybierz kanał tekstowy.", ephemeral=True
     )
     return
 
@@ -6197,34 +6214,48 @@ async def tickety_panel_cmd(
   )
 
 
-# ==============================================================================
-# 9. KOMENDA TEKSTOWA !odznaka (DLA GRACZY W TICKETACH)
-# ==============================================================================
-@bot.command(name="odznaka")
-async def odznaka_prefix_cmd(ctx: commands.Context):
+@bot.tree.command(
+    name="panel_akcji_ticketu",
+    description="[Zarząd] Wyślij panel zarządzania ticketem na bieżącym kanale",
+)
+async def panel_akcji_ticketu_cmd(interaction: discord.Interaction):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może wysłać panel zarządzania ticketem.",
+        ephemeral=True,
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Komenda działa tylko na kanale lub wątku ticketu.", ephemeral=True
+    )
+    return
+
   embed = discord.Embed(
-      title="🏷️ INFORMACJA O ODZNAKACH — LSC (OSLORP)",
+      title="🛠️ PANEL ZARZĄDZANIA TICKETEM • LSC",
       description=(
-          "📌 **Wyślij tutaj zrzut ekranu przyjętego podania!**\n"
-          "🪪 Numer odznaki oraz pełne uprawnienia zostaną nadane przez"
-          " **Zarząd LSC** po weryfikacji podania."
+          "Wybierz przycisk poniżej, aby przejąć ticket, zmienić nazwę,"
+          " dodać lub usunąć osobę albo zamknąć ticket."
       ),
       color=KOLOR_LSC_NIEBIESKI,
   )
-  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Tickety")
+  embed.set_footer(text="OSLORP • LSC • Zarządzanie ticketem")
   wymus_max_szerokosc_embeda(embed)
-  await ctx.reply(embed=embed, mention_author=False)
+
+  await interaction.channel.send(embed=embed, view=PanelAkcjiTicketuView())
+  await interaction.response.send_message(
+      "✅ Wysłano panel zarządzania ticketem.", ephemeral=True
+  )
 
 
 # ==============================================================================
-# 10. START APLIKACJI (RENDER + DISCORD BOT)
+# 9. START APLIKACJI (FLASK + BOT DISCORD)
 # ==============================================================================
 if __name__ == "__main__":
-  token = os.getenv("DISCORD_TOKEN")
+  token = os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN")
   if not token:
     raise RuntimeError(
-        "Brak zmiennej środowiskowej DISCORD_TOKEN! Dodaj ją w Render ->"
-        " Environment."
+        "Brak zmiennej środowiskowej DISCORD_TOKEN (lub TOKEN) na hostingu!"
     )
 
   keep_alive()
