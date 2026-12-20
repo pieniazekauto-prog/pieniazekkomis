@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,6 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -81,8 +81,18 @@ KANAL_ODZNAKI_ID = 1579129256435523594
 KANAL_POTWIERDZEN_W_GRZE_ID = 1580247082361421905
 KANAL_AWANSE_DEGRADY_ID = 1104249507786530916
 
-# Hierarchia stopni (od najwyższego do najniższego)
+# Hierarchia stopni (od najwyższego do najniższego) — PODMIEŃ ID dla "szef_szefa"
 STOPIE_HIERARCHIA: list[dict] = [
+    {
+        "key": "szef_szefa",
+        "nazwa": "Szef Szefa",
+        "role_id": 1100715969439084575,
+        "category_id": 1170443824582107319,
+        "badge_section_key": "r_szef_szefa",
+        "min_nr": 0,
+        "max_nr": 0,
+        "zmienia_odznake": True,
+    },
     {
         "key": "szef",
         "nazwa": "Szef",
@@ -210,6 +220,13 @@ PLIK_STANU_ODZNAK = Path("stan_odznak.json")
 
 # Mapowanie zakresów odznak -> pingi ról (bez dopisywania zakresów w tekście rangi)
 RECZNIE_RANGI_ODZNAK: list[dict] = [
+    {
+        "key": "r_szef_szefa",
+        "role_id": 1100715969439084575,
+        "nazwa": "Szef Szefa",
+        "min_nr": 0,
+        "max_nr": 0,
+    },
     {
         "key": "r_00_01",
         "role_id": 1100715969439084575,
@@ -936,6 +953,169 @@ async def nadaj_pochwaly_pracownikowi(
       plusy_dodane,
       stan_plusow,
       info_plusa,
+  )
+
+
+# ==============================================================================
+# 3B. SYSTEM POBIERANIA I ZDEJMOWANIA ZDJĘĆ
+# ==============================================================================
+def _czy_zalacznik_to_zdjecie(att: discord.Attachment) -> bool:
+  if att.content_type and att.content_type.lower().startswith("image/"):
+    return True
+  return bool(
+      re.search(r"\.(png|jpe?g|webp|gif|bmp)$", att.filename.lower())
+  )
+
+
+async def pobierz_zdjecia_z_kanalu(
+    channel: discord.abc.Messageable, limit: int = 30
+) -> list[tuple[str, bytes, str]]:
+  """Pobiera załączniki graficzne z ostatnich wiadomości na kanale jako (nazwa, bajty, url)."""
+  pobrane: list[tuple[str, bytes, str]] = []
+  async for msg in channel.history(limit=limit):
+    for att in msg.attachments:
+      if _czy_zalacznik_to_zdjecie(att):
+        try:
+          data = await att.read()
+          pobrane.append((att.filename, data, att.url))
+        except Exception:
+          pass
+  return pobrane
+
+
+@bot.tree.command(
+    name="pobierz_zdjecia",
+    description="[Zarząd] Pobierz zdjęcia/załączniki z tego kanału lub ticketu",
+)
+@app_commands.describe(
+    limit="Ile ostatnich wiadomości przeskanować (domyślnie 30, max 100)"
+)
+async def pobierz_zdjecia_cmd(
+    interaction: discord.Interaction,
+    limit: app_commands.Range[int, 1, 100] = 30,
+):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może pobierać zdjęcia z kanału.",
+        ephemeral=True,
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Użyj tej komendy na kanale tekstowym lub w wątku.",
+        ephemeral=True,
+    )
+    return
+
+  await interaction.response.defer(ephemeral=True)
+  zdjecia = await pobierz_zdjecia_z_kanalu(interaction.channel, limit=limit)
+  if not zdjecia:
+    await interaction.followup.send(
+        "ℹ️ Nie znaleziono żadnych zdjęć w ostatnich wiadomościach.",
+        ephemeral=True,
+    )
+    return
+
+  pliki: list[discord.File] = []
+  linki: list[str] = []
+  for nazwa, bajty, url in zdjecia[:10]:
+    linki.append(f"• [`{nazwa}`]({url})")
+    if len(bajty) <= 8 * 1024 * 1024:
+      pliki.append(discord.File(io.BytesIO(bajty), filename=nazwa))
+
+  await interaction.followup.send(
+      f"✅ Znaleziono **{len(zdjecia)}** zdjęć (wyświetlam max 10):\n"
+      + "\n".join(linki),
+      files=pliki,
+      ephemeral=True,
+  )
+
+
+@bot.tree.command(
+    name="zdejmij_zdjecia",
+    description=(
+        "[Zarząd] Zdejmij zdjęcia z embedów bota lub usuń wiadomości ze zdjęciami"
+    ),
+)
+@app_commands.describe(
+    tryb=(
+        "embedy = zdejmij obrazki z embedów bota | wiadomosci = usuń"
+        " wiadomości ze zdjęciami"
+    ),
+    limit="Ile ostatnich wiadomości sprawdzić (domyślnie 25, max 100)",
+)
+@app_commands.choices(
+    tryb=[
+        app_commands.Choice(
+            name="Zdejmij obrazki z embedów bota", value="embedy"
+        ),
+        app_commands.Choice(
+            name="Usuń wiadomości ze zdjęciami", value="wiadomosci"
+        ),
+    ]
+)
+async def zdejmij_zdjecia_cmd(
+    interaction: discord.Interaction,
+    tryb: str = "embedy",
+    limit: app_commands.Range[int, 1, 100] = 25,
+):
+  if not czy_zarzad(interaction.user) or not isinstance(
+      interaction.user, discord.Member
+  ):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może zdejmować zdjęcia.", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Użyj tej komendy na kanale tekstowym lub w wątku.",
+        ephemeral=True,
+    )
+    return
+
+  await interaction.response.defer(ephemeral=True)
+  zmodyfikowano = 0
+
+  if tryb == "embedy":
+    async for msg in interaction.channel.history(limit=limit):
+      if not msg.embeds:
+        continue
+      zmieniono_w_msg = False
+      nowe_embedy: list[discord.Embed] = []
+      for emb in msg.embeds:
+        kopia = emb.copy()
+        if kopia.image and kopia.image.url:
+          kopia.set_image(url=None)
+          zmieniono_w_msg = True
+        if kopia.thumbnail and kopia.thumbnail.url:
+          kopia.set_thumbnail(url=None)
+          zmieniono_w_msg = True
+        nowe_embedy.append(kopia)
+      if zmieniono_w_msg and bot.user and msg.author.id == bot.user.id:
+        try:
+          await msg.edit(embeds=nowe_embedy)
+          zmodyfikowano += 1
+        except discord.Forbidden:
+          pass
+  else:
+    async for msg in interaction.channel.history(limit=limit):
+      if any(_czy_zalacznik_to_zdjecie(att) for att in msg.attachments):
+        try:
+          await msg.delete()
+          zmodyfikowano += 1
+        except discord.Forbidden:
+          pass
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "zdejmij_zdjecia",
+      f"Kanał: {interaction.channel.mention} | Tryb: `{tryb}` | Liczba:"
+      f" `{zmodyfikowano}`",
+  )
+  await interaction.followup.send(
+      f"✅ Zakończono (`{tryb}`): przetworzono **`{zmodyfikowano}`**.",
+      ephemeral=True,
   )
 
 
@@ -2489,6 +2669,10 @@ def znajdz_stopien_po_nazwie_lub_kluczu(tekst: str) -> dict | None:
     return None
 
   aliasy: dict[str, str] = {
+      "szef szefa": "szef_szefa",
+      "szefszefa": "szef_szefa",
+      "wlasciciel": "szef_szefa",
+      "owner": "szef_szefa",
       "szef": "szef",
       "zastepca": "zastepca",
       "zastepca szefa": "zastepca",
@@ -2742,7 +2926,6 @@ def _domyslny_stan_odznak() -> dict:
       "kolejnosc": [dict(r) for r in RECZNIE_RANGI_ODZNAK],
       "wpisy": {r["key"]: [] for r in RECZNIE_RANGI_ODZNAK},
       "oczekujace": {},
-      "wlasne_plakietki": {},
   }
 
 
@@ -2751,7 +2934,6 @@ def _migracja_starego_stanu(dane: dict) -> dict:
     dane.setdefault("channel_id", KANAL_ODZNAKI_ID)
     dane.setdefault("message_id", None)
     dane.setdefault("oczekujace", {})
-    dane.setdefault("wlasne_plakietki", {})
     for sek in dane["kolejnosc"]:
       if sek.get("key") == "r_10_12" or (
           sek.get("min_nr") == 10 and sek.get("max_nr") == 12
@@ -2765,7 +2947,6 @@ def _migracja_starego_stanu(dane: dict) -> dict:
   nowy["channel_id"] = dane.get("channel_id", KANAL_ODZNAKI_ID)
   nowy["message_id"] = dane.get("message_id")
   nowy["oczekujace"] = dane.get("oczekujace", {})
-  nowy["wlasne_plakietki"] = dane.get("wlasne_plakietki", {})
 
   stare_sekcje = dane.get("sekcje", {})
   if isinstance(stare_sekcje, dict):
@@ -3555,8 +3736,8 @@ def _zastosuj_grupowe_zmiany_w_stanie(
     guild: discord.Guild,
     stan: dict,
     usuniecia_lista: list[str],
-    przeniesienia_lista: list[tuple[str, str]],
-    dodania_lista: list[tuple[str, str]],
+    zmiany_lista: list[list[str]],
+    dodania_lista: list[list[str]],
 ) -> tuple[str, list[dict]]:
   usunieto_ok = 0
   zmieniono_ok = 0
@@ -3577,8 +3758,10 @@ def _zastosuj_grupowe_zmiany_w_stanie(
     else:
       uwagi.append(f"brak #{nr_usun} do usunięcia")
 
-  for stary_raw, nowy_raw in przeniesienia_lista:
-    stary_nr, nowy_nr = stary_raw.strip(), nowy_raw.strip()
+  for para in zmiany_lista:
+    if len(para) < 2:
+      continue
+    stary_nr, nowy_nr = str(para[0]).strip(), str(para[1]).strip()
 
     sec_key, idx, item = _znajdz_wpis_po_numerze(stan["wpisy"], stary_nr)
     if sec_key is None or idx is None or item is None:
@@ -3622,8 +3805,13 @@ def _zastosuj_grupowe_zmiany_w_stanie(
         "stary_wpis": stary_wpis_kopia,
     })
 
-  for nr_raw, osoba_raw in dodania_lista:
-    nr_dodaj, osoba_dodaj = nr_raw.strip(), osoba_raw.strip()
+  for para_dodaj in dodania_lista:
+    if len(para_dodaj) < 2:
+      continue
+    nr_dodaj, osoba_dodaj = (
+        str(para_dodaj[0]).strip(),
+        str(para_dodaj[1]).strip(),
+    )
 
     zajete_sec, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], nr_dodaj)
     if zajete_sec:
@@ -3675,11 +3863,7 @@ def _cofnij_kroki_w_stanie(stan: dict, cofniecia: list[dict]) -> int:
         s_k, s_i, _ = _znajdz_wpis_po_numerze(stan["wpisy"], nowy_nr)
         if s_k is not None and s_i is not None:
           stan["wpisy"][s_k].pop(s_i)
-      if (
-          stary_sek_key
-          and isinstance(stary_wpis, dict)
-          and stary_wpis.get("numer")
-      ):
+      if stary_sek_key and isinstance(stary_wpis, dict) and stary_wpis.get("numer"):
         stan["wpisy"].setdefault(stary_sek_key, []).append(stary_wpis)
         cofnieto += 1
 
@@ -5877,7 +6061,7 @@ async def odznakausun_cmd(interaction: discord.Interaction, wpis: str):
   info_potw = (
       "Wysłano kartę potwierdzenia na kanał zmian w grze."
       if wyslano
-      else "⚠️ Nie udało się wysłać karty potwierdzenia."
+      else "⚠️ Nie znaleziono kanału potwierdzeń w grze."
   )
   await interaction.response.send_message(
       f"✅ Usunięto `{log_linia}` z listy odznak. {info_potw}",
@@ -5887,16 +6071,19 @@ async def odznakausun_cmd(interaction: discord.Interaction, wpis: str):
 
 
 @bot.tree.command(
-    name="odznakazmien",
+    name="odznakaawans",
     description=(
-        "[Zarząd] Przenieś odznakę na inny numer, np. '15 na 20' lub '15 ->"
-        " 20'"
+        "[Zarząd] Awanse, degrady, dodania (+) lub usunięcia (-) odznak"
+        " (wieloliniowo)"
     ),
 )
 @app_commands.describe(
-    zmiana="Stary i nowy numer, np. 15 na 20 lub 15 -> 20",
+    zmiany=(
+        "Np. [17] -> [12], - 17, - 14 15 lub + 180 Jan Kowalski (każda zmiana"
+        " osobno)"
+    ),
 )
-async def odznakazmien_cmd(interaction: discord.Interaction, zmiana: str):
+async def odznakaawans_cmd(interaction: discord.Interaction, zmiany: str):
   if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
@@ -5907,235 +6094,22 @@ async def odznakazmien_cmd(interaction: discord.Interaction, zmiana: str):
   if not interaction.guild:
     return
 
-  match = re.search(
-      r"^\s*\[?(\d+)\]?\s*(?:na|->|→|=>|➔|➡|—>|–>)\s*\[?(\d+)\]?\s*$",
-      zmiana.strip(),
-      flags=re.IGNORECASE,
-  )
-  if not match:
-    await interaction.response.send_message(
-        "❌ Zły format. Wpisz np. `15 na 20` lub `15 -> 20`.",
-        ephemeral=True,
-    )
-    return
-
-  stary_nr = match.group(1).strip()
-  nowy_nr = match.group(2).strip()
-
-  stan = await wczytaj_stan_odznak_async()
-  sec_key, idx, item = _znajdz_wpis_po_numerze(stan["wpisy"], stary_nr)
-  if sec_key is None or idx is None or item is None:
-    await interaction.response.send_message(
-        f"❌ Nie znaleziono odznaki `{stary_nr}` na liście.",
-        ephemeral=True,
-    )
-    return
-
-  if nowy_nr != stary_nr:
-    zajete_sec, _, _ = _znajdz_wpis_po_numerze(stan["wpisy"], nowy_nr)
-    if zajete_sec:
-      await interaction.response.send_message(
-          f"⚠️ Numer odznaki `{nowy_nr}` jest już zajęty na liście.",
-          ephemeral=True,
-      )
-      return
-
-  osoba_wpisu = str(item.get("osoba", "")).strip()
-  uid_wpisu = item.get("user_id")
-  stary_wpis_kopia = dict(item)
-
-  tekst_rangi, role_id_rangi, _ = odczytaj_range_manualnie(
-      nowy_nr, interaction.guild
-  )
-  dopasowany_key, _ = dopasuj_sekcje_po_widelkach(stan, nowy_nr)
-  docelowy_key = dopasowany_key or _znajdz_lub_utworz_range(
-      stan,
-      role_id=role_id_rangi or 0,
-      nazwa="" if role_id_rangi else tekst_rangi,
-  )
-
-  stan["wpisy"][sec_key].pop(idx)
-  stan["wpisy"].setdefault(docelowy_key, []).append({
-      "numer": nowy_nr,
-      "osoba": osoba_wpisu,
-      "user_id": uid_wpisu,
-  })
-  await zapisz_stan_odznak_async(stan)
-  await synchronizuj_embed_odznak(interaction.guild, stan)
-
-  blok_zmiany = f"[{stary_nr}] → [{nowy_nr}] {osoba_wpisu}"
-  wyslano = await wyslij_oczekujaca_zmiane_odznaki(
-      interaction.guild,
-      stan,
-      tytul_akcji="ZMIANA NUMERU ODZNAKI",
-      blok_zmian=blok_zmiany,
-      wywolujacy=interaction.user,
-      akcja_payload={
-          "typ": "zmien_odznake",
-          "log_linia": blok_zmiany,
-          "cofniecia": [{
-              "akcja": "cofnij_przeniesienie",
-              "nowy_numer": nowy_nr,
-              "stary_sek_key": sec_key,
-              "stary_wpis": stary_wpis_kopia,
-          }],
-      },
-      kolor=KOLOR_LSC_ZLOTO,
-  )
-  await wyslij_log_komendy(
-      interaction.guild,
-      interaction.user,
-      "odznakazmien",
-      f"`{blok_zmiany}` ({tekst_rangi}) | Potwierdzenie wysłane:"
-      f" `{wyslano}`",
-  )
-
-  info_potw = (
-      "Wysłano kartę potwierdzenia na kanał zmian w grze."
-      if wyslano
-      else "⚠️ Nie udało się wysłać karty potwierdzenia."
-  )
-  await interaction.response.send_message(
-      f"✅ Przeniesiono `{blok_zmiany}` ({tekst_rangi}). {info_potw}",
-      ephemeral=True,
-      allowed_mentions=discord.AllowedMentions.none(),
-  )
-
-
-@bot.tree.command(
-    name="odznaki",
-    description=(
-        "[Zarząd] Wklej pełną listę odznak z rangami, aby zsynchronizować"
-        " embed"
-    ),
-)
-@app_commands.describe(
-    lista=(
-        "Wklej całą listę ODZNAKI razem z rangami (> <@&ID>) i wpisami [nr] -"
-        " Imię Nazwisko"
-    ),
-)
-async def odznaki_cmd(interaction: discord.Interaction, lista: str):
-  if not czy_zarzad(interaction.user) or not isinstance(
-      interaction.user, discord.Member
-  ):
-    await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może synchronizować listę odznak.",
-        ephemeral=True,
-    )
-    return
-  if not interaction.guild:
-    return
-
-  await interaction.response.defer(ephemeral=True)
-
-  sekcje_w_kolejnosci, wpisy_w_kolejnosci = parsuj_liste_odznak_z_rangami(
-      lista
-  )
-  if not wpisy_w_kolejnosci:
-    await interaction.followup.send(
-        "❌ Nie wykryto żadnych wpisów odznak (oczekiwany format np. `[150] -"
-        " Jan Kowal`).",
-        ephemeral=True,
-    )
-    return
-
-  stan = await wczytaj_stan_odznak_async()
-  nowa_kolejnosc: list[dict] = []
-  widziane_k: set[str] = set()
-  nowe_wpisy: dict[str, list[dict]] = {}
-
-  for r_stala in RECZNIE_RANGI_ODZNAK:
-    k = str(r_stala["key"])
-    widziane_k.add(k)
-    nowa_kolejnosc.append(dict(r_stala))
-    nowe_wpisy[k] = []
-
-  for sek in sekcje_w_kolejnosci:
-    k = str(sek["key"])
-    if k not in widziane_k:
-      widziane_k.add(k)
-      nowa_kolejnosc.append(dict(sek))
-      nowe_wpisy[k] = []
-
-  for w in wpisy_w_kolejnosci:
-    nr = str(w["numer"]).strip()
-    osoba = str(w["osoba"]).strip()
-    dopasowany = znajdz_osobe_na_dc(interaction.guild, osoba)
-    sek_widelki, _ = dopasuj_sekcje_po_widelkach(
-        {"kolejnosc": nowa_kolejnosc}, nr
-    )
-    doc_key = sek_widelki or "r_1100855989256863764"
-    nowe_wpisy.setdefault(doc_key, []).append({
-        "numer": nr,
-        "osoba": osoba,
-        "user_id": dopasowany.id if dopasowany else None,
-    })
-
-  stan["kolejnosc"] = nowa_kolejnosc
-  stan["wpisy"] = nowe_wpisy
-  await zapisz_stan_odznak_async(stan)
-  await synchronizuj_embed_odznak(interaction.guild, stan)
-
-  await wyslij_log_komendy(
-      interaction.guild,
-      interaction.user,
-      "odznaki",
-      f"Zsynchronizowano listę: `{len(wpisy_w_kolejnosci)}` wpisów",
-  )
-
-  await interaction.followup.send(
-      f"✅ Zsynchronizowano listę odznak (**`{len(wpisy_w_kolejnosci)}`**"
-      " wpisów).",
-      ephemeral=True,
-      allowed_mentions=discord.AllowedMentions.none(),
-  )
-
-
-@bot.tree.command(
-    name="odznaki_zmiany",
-    description=(
-        "[Zarząd] Masowo usuń (- nr), zmień ([1] -> [2]) lub dodaj (+ nr"
-        " Osoba) odznaki"
-    ),
-)
-@app_commands.describe(
-    zmiany=(
-        "Wklej linie np. '- 17', '[10] -> [12]' lub '+ 155 Jan Kowal'"
-    ),
-)
-async def odznaki_zmiany_cmd(interaction: discord.Interaction, zmiany: str):
-  if not czy_zarzad(interaction.user) or not isinstance(
-      interaction.user, discord.Member
-  ):
-    await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może masowo zarządzać odznakami.",
-        ephemeral=True,
-    )
-    return
-  if not interaction.guild:
-    return
-
-  usuniecia, przeniesienia, dodania = parsuj_grupowe_awanse_i_usuniecia(
-      zmiany
-  )
+  usuniecia, przeniesienia, dodania = parsuj_grupowe_awanse_i_usuniecia(zmiany)
   if not usuniecia and not przeniesienia and not dodania:
     await interaction.response.send_message(
-        "❌ Nie rozpoznano żadnych zmian. Użyj formatu `- 17`, `[10] -> [12]`"
-        " lub `+ 155 Jan Kowal`.",
+        "❌ Nie rozpoznano żadnych zmian. Użyj np. `[17] -> [12]`, `- 17` lub"
+        " `+ 180 Jan Kowalski`.",
         ephemeral=True,
     )
     return
-
-  await interaction.response.defer(ephemeral=True)
 
   stan = await wczytaj_stan_odznak_async()
   podsumowanie, cofniecia = _zastosuj_grupowe_zmiany_w_stanie(
       guild=interaction.guild,
       stan=stan,
       usuniecia_lista=usuniecia,
-      przeniesienia_lista=przeniesienia,
-      dodania_lista=dodania,
+      zmiany_lista=[[a, b] for a, b in przeniesienia],
+      dodania_lista=[[nr, os] for nr, os in dodania],
   )
   await zapisz_stan_odznak_async(stan)
   await synchronizuj_embed_odznak(interaction.guild, stan)
@@ -6146,7 +6120,7 @@ async def odznaki_zmiany_cmd(interaction: discord.Interaction, zmiany: str):
   wyslano = await wyslij_oczekujaca_zmiane_odznaki(
       interaction.guild,
       stan,
-      tytul_akcji="ZMIANY ODZNAK",
+      tytul_akcji="ZMIANY ODZNAK (AWANS / DEGRAD / DODANIE / USUNIĘCIE)",
       blok_zmian=blok_podgladu,
       wywolujacy=interaction.user,
       akcja_payload={
@@ -6159,42 +6133,124 @@ async def odznaki_zmiany_cmd(interaction: discord.Interaction, zmiany: str):
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
-      "odznaki_zmiany",
+      "odznakaawans",
       f"{podsumowanie} | Potwierdzenie wysłane: `{wyslano}`",
   )
 
   info_potw = (
       "Wysłano kartę potwierdzenia na kanał zmian w grze."
       if wyslano
-      else "⚠️ Nie udało się wysłać karty potwierdzenia."
+      else "⚠️ Nie znaleziono kanału potwierdzeń w grze."
   )
-  await interaction.followup.send(
-      f"✅ Zastosowano zmiany: **{podsumowanie}**. {info_potw}",
+  await interaction.response.send_message(
+      f"✅ Zaktualizowano listę odznak ({podsumowanie}). {info_potw}",
       ephemeral=True,
       allowed_mentions=discord.AllowedMentions.none(),
   )
 
 
-# --- KOMENDA PANELU TICKETÓW ---
 @bot.tree.command(
-    name="panel_tickety",
-    description="[Zarząd] Wyślij panel otwierania ticketów LSC",
+    name="odznakalista",
+    description=(
+        "[Zarząd] Wklej całą listę ODZNAKI (z rangami > <@&id> lub bez) —"
+        " wczyta do pamięci"
+    ),
 )
 @app_commands.describe(
-    kanal="Opcjonalnie: kanał, na który wysłać panel (domyślnie bieżący)",
+    lista="Wklej pełny tekst listy ODZNAKI (np. ODZNAKI > <@&...> [1] - Nick)",
 )
-async def panel_tickety_cmd(
-    interaction: discord.Interaction,
-    kanal: discord.TextChannel | None = None,
-):
+async def odznakalista_cmd(interaction: discord.Interaction, lista: str):
   if not czy_zarzad(interaction.user) or not isinstance(
       interaction.user, discord.Member
   ):
     await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może wysłać panel ticketów.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może wczytywać listę odznak.", ephemeral=True
     )
     return
   if not interaction.guild:
+    return
+
+  await interaction.response.defer(ephemeral=True)
+
+  wczytane_sekcje, wczytane_wpisy = parsuj_liste_odznak_z_rangami(lista)
+  if not wczytane_wpisy:
+    await interaction.followup.send(
+        "❌ Nie znaleziono żadnych poprawnych wpisów w formacie `[numer] -"
+        " Imię Nazwisko`.",
+        ephemeral=True,
+    )
+    return
+
+  stan = await wczytaj_stan_odznak_async()
+  nowy_stan = _domyslny_stan_odznak()
+  nowy_stan["message_id"] = stan.get("message_id")
+  nowy_stan["oczekujace"] = stan.get("oczekujace", {})
+
+  for sek in wczytane_sekcje:
+    _znajdz_lub_utworz_range(
+        nowy_stan,
+        role_id=int(sek.get("role_id", 0) or 0),
+        nazwa=str(sek.get("nazwa", "")).strip(),
+    )
+
+  dodane_numery: set[str] = set()
+  for wpis in wczytane_wpisy:
+    nr = str(wpis["numer"]).strip()
+    osoba = str(wpis["osoba"]).strip()
+    if nr in dodane_numery:
+      continue
+
+    sek_widelki, _ = dopasuj_sekcje_po_widelkach(nowy_stan, nr)
+    if sek_widelki is not None:
+      target_key = sek_widelki
+    else:
+      t_ranga, r_id_ranga, _ = odczytaj_range_manualnie(nr, interaction.guild)
+      target_key = _znajdz_lub_utworz_range(
+          nowy_stan,
+          role_id=r_id_ranga or 0,
+          nazwa="" if r_id_ranga else t_ranga,
+      )
+
+    dopasowany = znajdz_osobe_na_dc(interaction.guild, osoba)
+    nowy_stan["wpisy"].setdefault(target_key, []).append({
+        "numer": nr,
+        "osoba": osoba,
+        "user_id": dopasowany.id if dopasowany else None,
+    })
+    dodane_numery.add(nr)
+
+  await zapisz_stan_odznak_async(nowy_stan)
+  await synchronizuj_embed_odznak(interaction.guild, nowy_stan)
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "odznakalista",
+      f"Wczytano `{len(dodane_numery)}` unikalnych wpisów odznak.",
+  )
+  await interaction.followup.send(
+      f"✅ Wczytano **{len(dodane_numery)}** odznak do listy i zaktualizowano"
+      " embed odznak.",
+      ephemeral=True,
+      allowed_mentions=discord.AllowedMentions.none(),
+  )
+
+
+# --- KOMENDY PANELU TICKETÓW ---
+@bot.tree.command(
+    name="panel_ticketow",
+    description="[Zarząd] Wyślij panel otwierania ticketów LSC",
+)
+@app_commands.describe(
+    kanal="Opcjonalnie: kanał, na którym ma pojawić się panel ticketów"
+)
+async def panel_ticketow_cmd(
+    interaction: discord.Interaction,
+    kanal: discord.TextChannel | None = None,
+):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może wysłać panel ticketów.", ephemeral=True
+    )
     return
 
   docelowy = kanal or (
@@ -6204,63 +6260,286 @@ async def panel_tickety_cmd(
   )
   if not isinstance(docelowy, discord.TextChannel):
     await interaction.response.send_message(
-        "❌ Wybierz kanał tekstowy lub użyj komendy na kanale tekstowym.",
+        "❌ Wybierz kanał tekstowy lub wpisz komendę na kanale tekstowym.",
         ephemeral=True,
     )
     return
 
   embed = zbuduj_embed_panelu_ticketow(interaction.guild)
   await docelowy.send(embed=embed, view=PanelTworzeniaTicketowView())
-  await wyslij_log_komendy(
-      interaction.guild,
-      interaction.user,
-      "panel_tickety",
-      f"Wysłano panel ticketów na {docelowy.mention}",
-  )
   await interaction.response.send_message(
       f"✅ Wysłano panel ticketów na {docelowy.mention}.", ephemeral=True
   )
 
 
-# ==============================================================================
-# 9. OBSŁUGA !odznaka ORAZ KOMEND PREFIKSOWYCH
-# ==============================================================================
-@bot.event
-async def on_message(message: discord.Message):
-  if message.author.bot or not message.guild:
+@bot.tree.command(
+    name="close",
+    description=(
+        "[Zarząd] Zamknij ticket (wymaga dwukrotnego potwierdzenia + 5s"
+        " odliczania)"
+    ),
+)
+async def close_cmd(interaction: discord.Interaction):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może zamknąć ticket.", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Ta komenda działa tylko na kanale lub wątku ticketu.", ephemeral=True
+    )
     return
 
-  if message.content.strip().lower() == "!odznaka":
-    opis = (
-        "# 🪪 Odznaki dla Praktykantów\n"
-        "> **Zakres numerów odznak:** **`[149]` – `[200]`**\n\n"
-        "📌 *Wybierz **wolny numer** z powyższego zakresu i wpisz go w swoim"
-        " zgłoszeniu / tickecie.*\n"
-        "👑 *Zarząd LSC przypisze Ci wybrany numer oraz nada rolę.*"
+  await interaction.response.send_message(
+      "⚠️ **Pierwsze potwierdzenie (1/2):** Czy chcesz zamknąć ten ticket?",
+      view=PierwszePotwierdzenieZamknieciaView(),
+      ephemeral=True,
+  )
+
+
+# --- KOMENDA TEKSTOWA !odznaka ---
+@bot.command(name="odznaka")
+async def odznaka_prefix_cmd(ctx: commands.Context):
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × INFORMACJA O ODZNAKACH",
+      description=(
+          "🏷️ **Przydział numerów odznak w LSC:**\n"
+          "• Nowi pracownicy (**Praktykant**) otrzymują numer odznaki z"
+          " puli **`149–200`**.\n"
+          "• Wyższe stopnie posiadają przypisane zakresy odznak zgodnie z"
+          " hierarchią frakcji.\n"
+          "• W ticketcie raportowym wyślij zrzut ekranu przyjętego podania i"
+          " zaczekaj na nadanie JOB przez **Zarząd LSC**."
+      ),
+      color=KOLOR_LSC_NIEBIESKI,
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Odznaki")
+  wymus_max_szerokosc_embeda(embed)
+  await ctx.reply(
+      embed=embed,
+      mention_author=False,
+      allowed_mentions=discord.AllowedMentions.none(),
+  )
+
+
+# ==============================================================================
+# 9. SYSTEM PLAKIETEK (WYBÓR ROLI PLAKIETKI PRZEZ PRACOWNIKA)
+# ==============================================================================
+PLAKIETKI_OPCJE: list[dict] = [
+    {
+        "label": "Plakietka 1",
+        "description": "Nadaj/zdejmij plakietkę 1",
+        "value": "plakietka_1",
+        "role_id": 1445007660788318230,
+        "emoji": "🪪",
+    },
+    {
+        "label": "Plakietka 2",
+        "description": "Nadaj/zdejmij plakietkę 2",
+        "value": "plakietka_2",
+        "role_id": 1445007708049547274,
+        "emoji": "🪪",
+    },
+    {
+        "label": "Plakietka 3",
+        "description": "Nadaj/zdejmij plakietkę 3",
+        "value": "plakietka_3",
+        "role_id": 1445007721123467264,
+        "emoji": "🪪",
+    },
+    {
+        "label": "Plakietka 4",
+        "description": "Nadaj/zdejmij plakietkę 4",
+        "value": "plakietka_4",
+        "role_id": 1445007752572297278,
+        "emoji": "🪪",
+    },
+    {
+        "label": "Plakietka 5",
+        "description": "Nadaj/zdejmij plakietkę 5",
+        "value": "plakietka_5",
+        "role_id": 1445007783790501888,
+        "emoji": "🪪",
+    },
+]
+
+WSZYSTKIE_ROLE_PLAKIETEK: set[int] = {
+    int(p["role_id"]) for p in PLAKIETKI_OPCJE if p.get("role_id")
+}
+
+
+class WyborPlakietkiSelect(discord.ui.Select):
+
+  def __init__(self):
+    options = [
+        discord.SelectOption(
+            label=p["label"],
+            description=p["description"],
+            value=p["value"],
+            emoji=p["emoji"],
+        )
+        for p in PLAKIETKI_OPCJE
+    ]
+    super().__init__(
+        placeholder="🪪 · Wybierz swoją plakietkę LSC...",
+        min_values=1,
+        max_values=1,
+        options=options,
+        custom_id="lsc_plakietka_select",
     )
-    embed = discord.Embed(
-        title="🔧 LSC 🔧 | OsloRP × INFORMACJA O ODZNAKACH",
-        description=opis,
-        color=KOLOR_LSC_NIEBIESKI,
-        timestamp=datetime.now(timezone.utc),
+
+  async def callback(self, interaction: discord.Interaction):
+    if not interaction.guild or not isinstance(interaction.user, discord.Member):
+      await interaction.response.send_message(
+          "❌ Akcja dostępna tylko na serwerze.", ephemeral=True
+      )
+      return
+
+    wybrana_val = self.values[0]
+    opcja = next(
+        (p for p in PLAKIETKI_OPCJE if p["value"] == wybrana_val), None
     )
-    embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Odznaki")
-    wymus_max_szerokosc_embeda(embed)
-    await message.channel.send(embed=embed)
+    if not opcja:
+      await interaction.response.send_message(
+          "❌ Nieznana opcja plakietki.", ephemeral=True
+      )
+      return
+
+    docelowa_role_id = int(opcja["role_id"])
+    docelowa_rola = interaction.guild.get_role(docelowa_role_id)
+    if not docelowa_rola:
+      await interaction.response.send_message(
+          f"❌ Nie znaleziono roli plakietki o ID `{docelowa_role_id}`.",
+          ephemeral=True,
+      )
+      return
+
+    mial_ta_role = docelowa_rola in interaction.user.roles
+    inne_role_do_zdjecia = [
+        r
+        for r in interaction.user.roles
+        if r.id in WSZYSTKIE_ROLE_PLAKIETEK and r.id != docelowa_role_id
+    ]
+
+    try:
+      if inne_role_do_zdjecia:
+        await interaction.user.remove_roles(
+            *inne_role_do_zdjecia,
+            reason="Zmiana plakietki LSC",
+        )
+
+      if mial_ta_role:
+        await interaction.user.remove_roles(
+            docelowa_rola,
+            reason="Zdjęcie plakietki LSC przez pracownika",
+        )
+        komunikat = f"🗑️ Zdjęto plakietkę {docelowa_rola.mention}."
+        log_akcja = f"Zdjęto plakietkę {docelowa_rola.name}"
+      else:
+        await interaction.user.add_roles(
+            docelowa_rola,
+            reason="Wybór plakietki LSC przez pracownika",
+        )
+        komunikat = f"✅ Nadano plakietkę {docelowa_rola.mention}."
+        log_akcja = f"Nadano plakietkę {docelowa_rola.name}"
+    except discord.Forbidden:
+      await interaction.response.send_message(
+          "❌ Bot nie ma uprawnień do zarządzania rolami plakietek (sprawdź"
+          " hierarchię ról).",
+          ephemeral=True,
+      )
+      return
+
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "plakietka",
+        f"{log_akcja} ({interaction.user.mention})",
+    )
+    await interaction.response.send_message(
+        komunikat,
+        ephemeral=True,
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+
+
+class PanelPlakietekView(discord.ui.View):
+
+  def __init__(self):
+    super().__init__(timeout=None)
+    self.add_item(WyborPlakietkiSelect())
+
+
+def zbuduj_embed_panelu_plakietek(guild: discord.Guild | None) -> discord.Embed:
+  linie_opcji = [
+      f"• {p['emoji']} **{p['label']}** → <@&{p['role_id']}>"
+      for p in PLAKIETKI_OPCJE
+  ]
+  opis = (
+      "🪪 *· Wybierz z **menu poniżej** swoją plakietkę LSC.*\n"
+      "*Ponowne kliknięcie tej samej plakietki zdejmuje ją z Twojego"
+      " konta.*\n\n"
+      "**Dostępne plakietki:**\n" + "\n".join(linie_opcji)
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × PLAKIETKI",
+      description=opis,
+      color=KOLOR_LSC_NIEBIESKI,
+  )
+  embed.set_footer(
+      text="© 2026 🔧 LSC 🔧 | OsloRP × Panel Plakietek",
+      icon_url=guild.icon.url if guild and guild.icon else None,
+  )
+  wymus_max_szerokosc_embeda(embed)
+  return embed
+
+
+@bot.tree.command(
+    name="panel_plakietek",
+    description="[Zarząd] Wyślij panel wyboru plakietek LSC",
+)
+@app_commands.describe(
+    kanal="Opcjonalnie: kanał, na którym ma pojawić się panel plakietek"
+)
+async def panel_plakietek_cmd(
+    interaction: discord.Interaction,
+    kanal: discord.TextChannel | None = None,
+):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może wysłać panel plakietek.", ephemeral=True
+    )
     return
 
-  await bot.process_commands(message)
-
-
-# ==============================================================================
-# 10. START BOTA + SERWERA FLASK
-# ==============================================================================
-if __name__ == "__main__":
-  token = os.getenv("DISCORD_TOKEN") or ""
-  if not token:
-    raise RuntimeError(
-        "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją w Render ->"
-        " Environment."
+  docelowy = kanal or (
+      interaction.channel
+      if isinstance(interaction.channel, discord.TextChannel)
+      else None
+  )
+  if not isinstance(docelowy, discord.TextChannel):
+    await interaction.response.send_message(
+        "❌ Wybierz kanał tekstowy lub wpisz komendę na kanale tekstowym.",
+        ephemeral=True,
     )
-  keep_alive()
-  bot.run(token)
+    return
+
+  embed = zbuduj_embed_panelu_plakietek(interaction.guild)
+  await docelowy.send(embed=embed, view=PanelPlakietekView())
+  await interaction.response.send_message(
+      f"✅ Wysłano panel plakietek na {docelowy.mention}.", ephemeral=True
+  )
+
+
+# ==============================================================================
+# START BOTA
+# ==============================================================================
+TOKEN = os.getenv("DISCORD_TOKEN") or ""
+if not TOKEN:
+  raise RuntimeError(
+      "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją w Render ->"
+      " Environment."
+  )
+
+keep_alive()
+bot.run(TOKEN)
