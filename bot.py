@@ -6323,12 +6323,26 @@ async def rename_cmd(interaction: discord.Interaction, nazwa: str):
 
 
 # ==============================================================================
-# 9. SYSTEM PLAKIETEK LSC (/opis) — PANEL, MODAL, CUSTOM PLAKIETKA I !odznaka
+# 9. SYSTEM PLAKIETEK LSC (/opis) — GENERUJ PO RANGACH I DANYCH, ZAPISZ & POBIERZ CUSTOM
 # ==============================================================================
-# Ścieżka do lokalnego pliku z załączonym banerem plakietek (wysyłanego z panelem)
 PLIK_BANER_PLAKIETEK = "Generuj plakietkę LSC.png"
-# Opcjonalny bezpośredni URL (np. GitHub raw) jako zapas, jeśli plik nie istnieje lokalnie
 URL_BANER_PLAKIETEK: str | None = None
+
+# Powiązanie ról Discord (od najwyższej rangi) z szablonami plakietek
+ROLE_DO_SZABLONU_PLAKIETKI: list[tuple[int, str]] = [
+    (1100715969439084575, "szef"),
+    (1100716192701878333, "zastepca_szefa"),
+    (1100716295806275668, "asystent_szefa"),
+    (1100716566250791035, "kierownik"),
+    (1300900654323339295, "inzynier"),
+    (1386424398759723019, "trial_inzynier"),
+    (1100855738324242523, "majster"),
+    (1100855741126017226, "fachowiec"),
+    (1100855739586719904, "starszy_mechanik"),
+    (1212508173269737512, "mechanik"),
+    (1100855942725251112, "mlodszy_mechanik"),
+    (1100855989256863764, "praktykant"),
+]
 
 SZABLONY_PLAKIETEK: list[dict[str, str]] = [
     {
@@ -6516,6 +6530,46 @@ def _zalacznik_banera_plakietek() -> discord.File | None:
   return discord.File(sciezka, filename=sciezka.name)
 
 
+def wykryj_szablon_plakietki_z_rol(
+    member: discord.abc.User | discord.Member,
+) -> str:
+  if isinstance(member, discord.Member):
+    role_ids = {r.id for r in member.roles}
+    for role_id, klucz in ROLE_DO_SZABLONU_PLAKIETKI:
+      if role_id in role_ids and klucz in _SZABLONY_MAP:
+        return klucz
+  return "praktykant"
+
+
+def wykryj_dane_z_nicku_i_listy(
+    stan: dict, member: discord.abc.User | discord.Member
+) -> tuple[str, str]:
+  numer = ""
+  imie_nazwisko = ""
+
+  for lista in stan.get("wpisy", {}).values():
+    for item in lista:
+      if item.get("user_id") == member.id:
+        numer = str(item.get("numer") or "").strip()
+        imie_nazwisko = str(item.get("osoba") or "").strip()
+        break
+    if numer or imie_nazwisko:
+      break
+
+  if isinstance(member, discord.Member):
+    nick = member.display_name.strip()
+    if not numer:
+      m_nr = re.match(r"^\[([^\]]+)\]", nick)
+      if m_nr:
+        numer = m_nr.group(1).strip()
+    if not imie_nazwisko:
+      bez_nr = re.sub(r"^\[[^\]]+\]\s*", "", nick).strip()
+      if bez_nr and bez_nr.lower() != member.name.lower():
+        imie_nazwisko = bez_nr
+
+  return numer, imie_nazwisko
+
+
 def zbuduj_komende_plakietki(
     klucz: str, numer_odznaki: str, imie_nazwisko: str
 ) -> tuple[str, str]:
@@ -6528,7 +6582,7 @@ def zbuduj_komende_plakietki(
 
   if klucz == "event":
     nr_do_wstawienia = f"[{nr_czysty}]" if nr_czysty else "[nr odznaki]"
-    wynik = re.sub(r"\[nr odznaki\]", nr_do_wstawienia, szablon)
+    wynik = re.sub(r"[nr odznaki]", nr_do_wstawienia, szablon)
     if imie_czyste:
       wynik = f"{wynik} {imie_czyste}"
     return etykieta, wynik.strip()
@@ -6549,18 +6603,27 @@ def zbuduj_wygenerowana_plakietke_embed(
     numer_odznaki: str,
     imie_nazwisko: str,
     user: discord.abc.User,
+    wyczytano_z_roli: bool = True,
 ) -> discord.Embed:
-  nr_czysty = numer_odznaki.strip().strip("[]") or "—"
-  imie_czyste = imie_nazwisko.strip() or "—"
+  nr_czysty = numer_odznaki.strip().strip("[]") or "XX"
+  imie_czyste = imie_nazwisko.strip() or "Imię Nazwisko"
+  ranga_linia = (
+      f"**{etykieta_rangi}** *(wyczytano z rangi)*"
+      if wyczytano_z_roli
+      else f"**{etykieta_rangi}**"
+  )
+
   opis = (
-      "🏷️ **DANE PLAKIETKI**\n"
+      "🪪 **PODSUMOWANIE DANYCH**\n"
       f"{LINIA_SZEROKA}\n"
-      f"🎖️ · **Ranga / Typ:** **{etykieta_rangi}**\n"
-      f"🪪 · **Odznaka:** `[{nr_czysty}]`\n"
+      f"🎖️ · **Ranga:** {ranga_linia}\n"
+      f"🔢 · **Numer odznaki:** `[{nr_czysty}]`\n"
       f"👤 · **Imię i Nazwisko:** **{imie_czyste}**\n\n"
       "📋 **KOMENDA DO WKLEJENIA W GRZE**\n"
       f"{LINIA_SZEROKA}\n"
-      f"```text\n{komenda_opis}\n```"
+      f"```text\n{komenda_opis}\n```\n"
+      "💡 *Skopiuj (**CTRL + C**), otwórz czat w grze (**T**), wklej"
+      " (**CTRL + V**) i zatwierdź (**ENTER**).*"
   )
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × WYGENEROWANA PLAKIETKA",
@@ -6575,27 +6638,36 @@ def zbuduj_wygenerowana_plakietke_embed(
   return embed
 
 
-class GenerujPlakietkeModal(
-    discord.ui.Modal, title="Generator Plakietki LSC (/opis)"
+class GenerujPoRangachIDanychModal(
+    discord.ui.Modal, title="Generuj Plakietkę LSC (/opis)"
 ):
   numer_odznaki = discord.ui.TextInput(
-      label="Numer odznaki (np. 150)",
+      label="Numer odznaki (wyczytany / wpisz własny)",
       placeholder="np. 150",
       required=False,
       max_length=20,
   )
   imie_nazwisko = discord.ui.TextInput(
-      label="Imię i nazwisko (np. Jan Kowal)",
+      label="Imię i nazwisko (wyczytane / wpisz własne)",
       placeholder="np. Jan Kowal",
       required=False,
       max_length=80,
   )
 
-  def __init__(self, klucz_rangi: str):
+  def __init__(
+      self,
+      klucz_rangi: str,
+      domyslny_numer: str = "",
+      domyslne_imie: str = "",
+  ):
     super().__init__()
     self.klucz_rangi = klucz_rangi
     pozycja = _SZABLONY_MAP.get(klucz_rangi) or _SZABLONY_MAP["praktykant"]
-    self.title = f"Plakietka LSC — {pozycja['label']}"[:45]
+    self.title = f"Plakietka • {pozycja['label']}"[:45]
+    if domyslny_numer:
+      self.numer_odznaki.default = domyslny_numer[:20]
+    if domyslne_imie:
+      self.imie_nazwisko.default = domyslne_imie[:80]
 
   async def on_submit(self, interaction: discord.Interaction):
     etykieta, komenda_opis = zbuduj_komende_plakietki(
@@ -6609,6 +6681,7 @@ class GenerujPlakietkeModal(
         numer_odznaki=self.numer_odznaki.value,
         imie_nazwisko=self.imie_nazwisko.value,
         user=interaction.user,
+        wyczytano_z_roli=True,
     )
     await interaction.response.send_message(
         embed=embed,
@@ -6616,31 +6689,38 @@ class GenerujPlakietkeModal(
     )
 
 
-class CustomPlakietkaModal(
-    discord.ui.Modal, title="Własna Plakietka LSC (/opis)"
+class ZapiszWlasnaPlakietkeModal(
+    discord.ui.Modal, title="Zapisz plakietkę custom po ID"
 ):
   tresc_opisu = discord.ui.TextInput(
-      label="Własna treść /opis lub tekst plakietki",
+      label="Treść /opis (zapisze się po Twoim Discord ID)",
       placeholder=(
-          "np. /opis ~HC_151~LSC~n~ ~HC_142~ Specjalista ~n~~w~[~r~10~w~] Jan"
+          "np. /opis ~w~ LSC ~n~ ~HC_159~Majster ~n~~w~[~HC_118~15~w~] Jan"
           " Kowal"
       ),
       style=discord.TextStyle.paragraph,
       required=True,
       max_length=400,
   )
-  podpis_plakietki = discord.ui.TextInput(
-      label="Opcjonalnie: Imię, nazwisko lub odznaka",
-      placeholder="np. [10] Jan Kowal",
+  opis_etykieta = discord.ui.TextInput(
+      label="Opcjonalnie: Nazwa plakietki custom",
+      placeholder="np. Plakietka główna",
       required=False,
-      max_length=100,
+      max_length=80,
   )
+
+  def __init__(self, obecny_opis: str = "", obecna_etykieta: str = ""):
+    super().__init__()
+    if obecny_opis:
+      self.tresc_opisu.default = obecny_opis[:400]
+    if obecna_etykieta:
+      self.opis_etykieta.default = obecna_etykieta[:80]
 
   async def on_submit(self, interaction: discord.Interaction):
     raw_tresc = self.tresc_opisu.value.strip()
     if not raw_tresc:
       await interaction.response.send_message(
-          "❌ Wpisz treść własnej plakietki.", ephemeral=True
+          "❌ Podaj treść plakietki do zapisania.", ephemeral=True
       )
       return
 
@@ -6649,24 +6729,36 @@ class CustomPlakietkaModal(
         if raw_tresc.lower().startswith("/opis")
         else f"/opis {raw_tresc}"
     )
-    podpis = self.podpis_plakietki.value.strip() or "—"
+    etykieta = self.opis_etykieta.value.strip() or "Plakietka Custom"
+    uid_str = str(interaction.user.id)
+
+    stan = await wczytaj_stan_odznak_async()
+    wlasne_plakietki: dict = stan.setdefault("wlasne_plakietki", {})
+    wlasne_plakietki[uid_str] = {
+        "komenda": komenda,
+        "etykieta": etykieta,
+        "zapisano_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await zapisz_stan_odznak_async(stan)
 
     opis = (
-        "🎨 **WŁASNA PLAKIETKA LSC**\n"
+        "💾 **SZCZEGÓŁY ZAPISU**\n"
         f"{LINIA_SZEROKA}\n"
-        f"🪪 · **Podpis / Dane:** **{podpis}**\n\n"
-        "📋 **KOMENDA DO WKLEJENIA W GRZE**\n"
+        f"🆔 · **Discord ID:** `{uid_str}`\n"
+        f"🏷️ · **Nazwa:** **{etykieta}**\n\n"
+        "📋 **ZAPISANA KOMENDA**\n"
         f"{LINIA_SZEROKA}\n"
-        f"```text\n{komenda}\n```"
+        f"```text\n{komenda}\n```\n"
+        "💡 *Możesz ją pobrać w każdej chwili przyciskiem **Pobierz custom**.*"
     )
     embed = discord.Embed(
-        title="🔧 LSC 🔧 | OsloRP × WŁASNA PLAKIETKA",
+        title="🔧 LSC 🔧 | OsloRP × ZAPISANO PLAKIETKĘ CUSTOM",
         description=opis,
-        color=KOLOR_LSC_NIEBIESKI,
+        color=KOLOR_LSC_ZIELONY,
         timestamp=datetime.now(timezone.utc),
     )
     embed.set_footer(
-        text=f"© 2026 🔧 LSC 🔧 | Wygenerował: {interaction.user.display_name}"
+        text="© 2026 🔧 LSC 🔧 | Zapisano po Discord ID"
     )
     wymus_max_szerokosc_embeda(embed)
 
@@ -6676,49 +6768,111 @@ class CustomPlakietkaModal(
     )
 
 
-class WyborRangiPlakietkiSelect(discord.ui.Select):
-
-  def __init__(self):
-    options = [
-        discord.SelectOption(
-            label=s["label"],
-            description=s["opis"],
-            value=s["value"],
-            emoji=s["emoji"],
-        )
-        for s in SZABLONY_PLAKIETEK
-    ]
-    super().__init__(
-        placeholder="🪪 · Wybierz rangę lub typ plakietki (/opis)...",
-        min_values=1,
-        max_values=1,
-        options=options,
-        custom_id="lsc_plakietka_ranga_select",
-    )
-
-  async def callback(self, interaction: discord.Interaction):
-    wybrana_ranga = self.values[0]
-    await interaction.response.send_modal(
-        GenerujPlakietkeModal(klucz_rangi=wybrana_ranga)
-    )
-
-
 class PanelPlakietekView(discord.ui.View):
 
   def __init__(self):
     super().__init__(timeout=None)
-    self.add_item(WyborRangiPlakietkiSelect())
 
   @discord.ui.button(
-      label="Własna plakietka",
-      style=discord.ButtonStyle.secondary,
-      custom_id="lsc_plakietka_custom_btn",
-      emoji="✏️",
+      label="Generuj po rangach i danych",
+      style=discord.ButtonStyle.primary,
+      custom_id="lsc_plakietka_generuj_auto_btn",
+      emoji="🪪",
   )
-  async def custom_plakietka_btn(
+  async def generuj_plakietke_btn(
       self, interaction: discord.Interaction, button: discord.ui.Button
   ):
-    await interaction.response.send_modal(CustomPlakietkaModal())
+    klucz_rangi = wykryj_szablon_plakietki_z_rol(interaction.user)
+    stan = await wczytaj_stan_odznak_async()
+    domyslny_nr, domyslne_imie = wykryj_dane_z_nicku_i_listy(
+        stan, interaction.user
+    )
+    await interaction.response.send_modal(
+        GenerujPoRangachIDanychModal(
+            klucz_rangi=klucz_rangi,
+            domyslny_numer=domyslny_nr,
+            domyslne_imie=domyslne_imie,
+        )
+    )
+
+  @discord.ui.button(
+      label="Zapisz",
+      style=discord.ButtonStyle.secondary,
+      custom_id="lsc_plakietka_zapisz_custom_btn",
+      emoji="💾",
+  )
+  async def zapisz_plakietke_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    stan = await wczytaj_stan_odznak_async()
+    zapisane = stan.get("wlasne_plakietki", {}).get(str(interaction.user.id))
+    obecny_opis = (
+        str(zapisane.get("komenda") or "")
+        if isinstance(zapisane, dict)
+        else ""
+    )
+    obecna_etykieta = (
+        str(zapisane.get("etykieta") or "")
+        if isinstance(zapisane, dict)
+        else ""
+    )
+    await interaction.response.send_modal(
+        ZapiszWlasnaPlakietkeModal(
+            obecny_opis=obecny_opis, obecna_etykieta=obecna_etykieta
+        )
+    )
+
+  @discord.ui.button(
+      label="Pobierz custom",
+      style=discord.ButtonStyle.success,
+      custom_id="lsc_plakietka_wyslij_custom_btn",
+      emoji="📥",
+  )
+  async def pobierz_plakietke_custom_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    uid_str = str(interaction.user.id)
+    stan = await wczytaj_stan_odznak_async()
+    zapisane = stan.get("wlasne_plakietki", {}).get(uid_str)
+
+    if not isinstance(zapisane, dict) or not str(
+        zapisane.get("komenda") or ""
+    ).strip():
+      await interaction.response.send_message(
+          "❌ Nie masz jeszcze zapisanej własnej plakietki pod swoim"
+          f" Discord ID (`{uid_str}`). Kliknij **Zapisz**, aby zapisać swoją"
+          " plakietkę.",
+          ephemeral=True,
+      )
+      return
+
+    komenda = str(zapisane["komenda"]).strip()
+    etykieta = str(zapisane.get("etykieta") or "Plakietka Custom").strip()
+
+    opis = (
+        "🎨 **TWOJA ZAPISANA PLAKIETKA CUSTOM**\n"
+        f"{LINIA_SZEROKA}\n"
+        f"🆔 · **Discord ID:** `{uid_str}`\n"
+        f"🏷️ · **Nazwa:** **{etykieta}**\n\n"
+        "📋 **SKOPIUJ KOMENDĘ (CTRL + C → T → CTRL + V)**\n"
+        f"{LINIA_SZEROKA}\n"
+        f"```text\n{komenda}\n```"
+    )
+    embed = discord.Embed(
+        title="🔧 LSC 🔧 | OsloRP × POBRANA PLAKIETKA CUSTOM",
+        description=opis,
+        color=KOLOR_LSC_NIEBIESKI,
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed.set_footer(
+        text=f"© 2026 🔧 LSC 🔧 | Użytkownik: {interaction.user.display_name}"
+    )
+    wymus_max_szerokosc_embeda(embed)
+
+    await interaction.response.send_message(
+        embed=embed,
+        ephemeral=True,
+    )
 
 
 def zbuduj_embed_panelu_plakietek(
@@ -6726,24 +6880,29 @@ def zbuduj_embed_panelu_plakietek(
     nazwa_zalacznika: str | None = None,
 ) -> discord.Embed:
   opis = (
-      "🪪 *Wybierz **rangę** z listy rozwijanej, aby wygenerować gotową"
-      " komendę **`/opis`** ze swoim numerem odznaki oraz imieniem i"
-      " nazwiskiem.*\n\n"
-      "📌 **DOSTĘPNE SZABLONY**\n"
+      "❓ | **Jak założyć plakietkę?**\n"
       f"{LINIA_SZEROKA}\n"
-      "• **Kadra i Zarząd:** *Szef, Zastępca Szefa, Asystent Szefa,"
-      " Kierownik*\n"
-      "• **Inżynieria i Warsztat:** *Inżynier, Trial Inżynier, Ochrona"
-      " LSC, Majster, Fachowiec, Starszy Mechanik, Mechanik, Młodszy"
-      " Mechanik, Praktykant*\n"
-      "• **Specjalne:** *Pracownik Tygodnia, Event, Wolontariusz*\n\n"
-      "✏️ **WŁASNA PLAKIETKA**\n"
+      "1. Kliknij **Generuj po rangach i danych** i skopiuj komendę za"
+      " pomocą **CTRL + C**.\n"
+      "2. Przejdź do gry i otwórz czat za pomocą klawisza **T**.\n"
+      "3. Wklej skopiowaną plakietkę za pomocą **CTRL + V** i naciśnij"
+      " **ENTER**.\n\n"
+      "❓ | **Czy plakietka jest obowiązkowa?**\n"
       f"{LINIA_SZEROKA}\n"
-      "• Kliknij przycisk **Własna plakietka**, aby wpisać własny format"
-      " **`/opis`**."
+      "Tak, każda osoba, która jest w trakcie wykonywania pracy, musi mieć"
+      " założoną plakietkę.\n"
+      "Brak założonej plakietki może skutkować minusem.\n\n"
+      "🪪 | **Generator po rangach i danych • Zapisz • Pobierz custom**\n"
+      f"{LINIA_SZEROKA}\n"
+      "• **Generuj po rangach i danych** — dopasowuje szablon pod Twoją"
+      " rangę oraz podpowiada Twoje dane z listy odznak / nicku.\n"
+      "• **Zapisz** — zapisuje własną plakietkę po Twoim Discord ID.\n"
+      "• **Pobierz custom** — wyświetla Twoją zapisaną plakietkę custom.\n"
+      f"{LINIA_SZEROKA}\n"
+      "\u2800" * 48
   )
   embed = discord.Embed(
-      title="🔧 LSC 🔧 | OsloRP × GENERATOR PLAKIETEK",
+      title="🔧 LSC 🔧 | GENERATOR PLAKIETEK",
       description=opis,
       color=KOLOR_LSC_FIOLET,
   )
@@ -6753,10 +6912,9 @@ def zbuduj_embed_panelu_plakietek(
     embed.set_image(url=URL_BANER_PLAKIETEK)
 
   embed.set_footer(
-      text="© 2026 🔧 LSC 🔧 | OsloRP × Plakietki",
+      text="© 2026 🔧 LSC 🔧 | OsloRP × Generator Plakietek",
       icon_url=guild.icon.url if guild and guild.icon else None,
   )
-  wymus_max_szerokosc_embeda(embed)
   return embed
 
 
@@ -6804,12 +6962,16 @@ async def plakietka_panel_cmd(interaction: discord.Interaction):
 
 @bot.tree.command(
     name="plakietka",
-    description="Wygeneruj komendę /opis dla wybranej rangi lub typu",
+    description="Wygeneruj komendę /opis (automatycznie po Twojej randze lub"
+    " wybranej)",
 )
 @app_commands.describe(
-    ranga="Wybierz rangę lub typ plakietki",
     numer="Twój numer odznaki (np. 150)",
     imie_nazwisko="Twoje imię i nazwisko w grze (np. Jan Kowal)",
+    ranga=(
+        "Opcjonalnie wymuś konkretną rangę — domyślnie wyczyta z Twoich ról"
+        " na DC"
+    ),
 )
 @app_commands.choices(
     ranga=[
@@ -6819,12 +6981,14 @@ async def plakietka_panel_cmd(interaction: discord.Interaction):
 )
 async def plakietka_cmd(
     interaction: discord.Interaction,
-    ranga: str,
     numer: str = "",
     imie_nazwisko: str = "",
+    ranga: str | None = None,
 ):
+  wyczytano_z_roli = ranga is None
+  klucz_rangi = ranga or wykryj_szablon_plakietki_z_rol(interaction.user)
   etykieta, komenda_opis = zbuduj_komende_plakietki(
-      klucz=ranga,
+      klucz=klucz_rangi,
       numer_odznaki=numer,
       imie_nazwisko=imie_nazwisko,
   )
@@ -6834,6 +6998,7 @@ async def plakietka_cmd(
       numer_odznaki=numer,
       imie_nazwisko=imie_nazwisko,
       user=interaction.user,
+      wyczytano_z_roli=wyczytano_z_roli,
   )
   await interaction.response.send_message(
       embed=embed,
@@ -6850,10 +7015,12 @@ async def on_message(message: discord.Message):
     opis_odznaki = (
         "🏷️ **JAK PRAWIDŁOWO USTAWIĆ ODZNAKĘ**\n"
         f"{LINIA_SZEROKA}\n"
-        "1. Otwórz panel plakietek u góry kanału (lub wpisz `/plakietka`).\n"
-        "2. Wybierz swój stopień / typ plakietki z listy rozwijanej.\n"
-        "3. Podaj swój **numer odznaki** oraz **Imię i Nazwisko**.\n"
-        "4. Skopiuj wygenerowaną komendę **`/opis`** i wklej ją w grze."
+        "1. Kliknij **Generuj po rangach i danych** na panelu (bot dobierze"
+        " szablon pod Twoją rangę i podpowie dane).\n"
+        "2. Uzupełnij lub potwierdź **numer odznaki** oraz **Imię i"
+        " Nazwisko**.\n"
+        "3. Skopiuj wygenerowaną komendę **`/opis`** (**CTRL + C**), otwórz"
+        " czat (**T**) i wklej (**CTRL + V** → **ENTER**)."
     )
     embed_odz = discord.Embed(
         title="🔧 LSC 🔧 | OsloRP × INFORMACJA O ODZNAKACH",
@@ -6869,7 +7036,6 @@ async def on_message(message: discord.Message):
     return
 
   await bot.process_commands(message)
-
 
 # ==============================================================================
 # 10. START BOTA
