@@ -2381,42 +2381,34 @@ class PanelTworzeniaTicketowView(discord.ui.View):
 
 
 def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
+  kreska = f"{LINIA_ODZNAKI_KOMPAKT}\n"
+  opis = (
+      "Witaj w centrum obsługi **Los Santos Customs**.\n"
+      "Wybierz odpowiednią kategorię z **menu poniżej**, a otworzymy dla"
+      " Ciebie prywatny kanał.\n"
+      + kreska
+      + "### 📋  Ticket Raport\n"
+      "Przyjęcie do LSC oraz raporty ze służby.\n"
+      "> Podaj **imię i nazwisko IC** i wyślij SS przyjętego podania.\n"
+      "### 👑  Kontakt Zarząd\n"
+      "Urlopy, awanse, współpraca i pozostałe sprawy.\n"
+      "> Uzupełnij wzór i **krótko opisz**, z czym przychodzisz.\n"
+      "### ⚖️  Skarga\n"
+      "Zgłoszenie niewłaściwego zachowania lub łamania regulaminu.\n"
+      "> Uzupełnij wzór i **koniecznie dołącz dowody** (SS / klip).\n"
+      "### 🔻  Odwołanie od minusa\n"
+      "Gdy uważasz, że otrzymana kara jest niesłuszna.\n"
+      "> Uzupełnij wzór i **uzasadnij** swoje stanowisko.\n"
+      + kreska
+      + "### 📌  Zasady\n"
+      "▫️ Jedna sprawa to jeden ticket.\n"
+      "▫️ Pisz konkretnie i kulturalnie.\n"
+      "▫️ Cierpliwie czekaj na odpowiedź Zarządu."
+  )
   embed = discord.Embed(
       title="🎫  CENTRUM OBSŁUGI  •  TICKETY",
-      description=(
-          "**Potrzebujesz kontaktu z Zarządem? Jesteś we właściwym miejscu.**\n"
-          "Wybierz kategorię z menu poniżej. Otworzymy prywatny kanał widoczny"
-          " tylko dla Ciebie i Zarządu.\n"
-          f"{LINIA_SZEROKA}"
-      ),
+      description=opis,
       color=discord.Color.from_str("#C0392B"),
-  )
-  kafelki = (
-      ("📋  RAPORT", "Przyjęcie do ekipy\ni raporty służby"),
-      ("👑  KONTAKT", "Urlop, awans,\nwspółpraca i inne"),
-      ("⚖️  SKARGA", "Zgłoszenie zachowania\n*dowody wymagane*"),
-      ("🔻  ODWOŁANIE", "Niesłuszny minus?\n*opisz swoją stronę*"),
-  )
-  for i, (nazwa, opis) in enumerate(kafelki):
-    embed.add_field(name=nazwa, value=f">>> {opis}", inline=True)
-    if i % 2 == 1:
-      embed.add_field(name="\u200b", value="\u200b", inline=True)
-  embed.add_field(
-      name="🧭  JAK TO DZIAŁA?",
-      value=(
-          "`1` Wybierz kategorię  ➜  `2` Uzupełnij wzór  ➜  `3` Czekaj na"
-          " odpowiedź"
-      ),
-      inline=False,
-  )
-  embed.add_field(
-      name="📌  ZASADY",
-      value=(
-          "▫️ Jedna sprawa to jeden ticket\n"
-          "▫️ Pisz konkretnie i kulturalnie\n"
-          "▫️ Nie ponaglaj Zarządu pingami"
-      ),
-      inline=False,
   )
   stopka = "© 2026 Los Santos Customs  •  OsloRP × System Ticketów"
   if LOGO_LSC_PATH.exists():
