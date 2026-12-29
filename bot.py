@@ -2177,29 +2177,44 @@ class PanelAkcjiTicketuView(discord.ui.View):
     )
 
 
-class SprawaModal(discord.ui.Modal):
-  tresc = discord.ui.TextInput(
-      label="Napisz, o co chodzi",
-      style=discord.TextStyle.paragraph,
-      required=True,
-      max_length=1500,
-  )
-
-  def __init__(self, kategoria_key: str):
-    super().__init__(title=KATEGORIE_SPRAW[kategoria_key][1])
-    self.kategoria_key = kategoria_key
-
-  async def on_submit(self, interaction: discord.Interaction):
-    await utworz_ticket_lsc(
-        interaction, self.kategoria_key, opis_kontakt=self.tresc.value.strip()
-    )
-
-
+# TICKETY-LSC-START
 # klucz: (prefiks kanału, nazwa, emoji, kolor)
 KATEGORIE_SPRAW = {
     "kontakt_zarzad": ("zarzad", "Kontakt Zarząd", "👑", "#F1C40F"),
     "skarga": ("skarga", "Skarga", "⚖️", "#E74C3C"),
     "odwolanie_minus": ("odwolanie-minus", "Odwołanie od minusa", "🔻", "#9B59B6"),
+}
+
+WZORY_TICKETOW = {
+    "kontakt_zarzad": """👑 **LOS SANTOS CUSTOMS | KONTAKT Z ZARZĄDEM**
+
+**Imię i Nazwisko (PING):** 
+**Kategoria sprawy:** (np. urlop, awans, współpraca, inne)
+**Opis sprawy:** 
+> Opisz krótko i konkretnie, z czym przychodzisz do Zarządu.
+
+**Dodatkowe załączniki:** (opcjonalnie)""",
+    "skarga": """⚖️ **LOS SANTOS CUSTOMS | ZGŁOSZENIE SKARGI**
+
+**Twoje Imię i Nazwisko (PING):** 
+**Kogo dotyczy skarga (Numer odznaki / Imię i Nazwisko IC):** 
+**Data i godzina zdarzenia:** 
+**Rodzaj przewinienia:** (np. brak kultury, zła wycena tuningu, łamanie regulaminu)
+**Opis sytuacji:** 
+> Opisz dokładnie przebieg zdarzenia na warsztacie lub poza nim.
+
+**Dowody (SS / klip / nagranie z bodycama):** 
+> Wklej linki lub załącz pliki poniżej (wymagane).""",
+    "odwolanie_minus": """🔻 **LOS SANTOS CUSTOMS | ODWOŁANIE OD MINUSA**
+
+**Imię i Nazwisko (PING):** 
+**Data nadania minusa:** 
+**Kto nadał karę (PING):** 
+**Powód nadania minusa:** 
+**Twoje uzasadnienie:** 
+> Wyjaśnij swoją perspektywę i dlaczego uważasz, że minus jest niesłuszny.
+
+**Dowody na obronę (SS / klip):** (opcjonalnie)""",
 }
 
 
@@ -2236,7 +2251,6 @@ async def utworz_ticket_lsc(
     interaction: discord.Interaction,
     kategoria_key: str,
     imie_nazwisko_ic: str | None = None,
-    opis_kontakt: str | None = None,
 ):
   guild = interaction.guild
   if not guild or not isinstance(interaction.user, discord.Member):
@@ -2260,8 +2274,10 @@ async def utworz_ticket_lsc(
     embed = discord.Embed(
         title=f"{ikona} LSC | {nazwa.upper()}",
         description=(
-            f"Witaj {interaction.user.mention}! Zarząd odpowie najszybciej, jak"
-            f" to możliwe.\n\n**Treść zgłoszenia:**\n>>> {opis_kontakt}"
+            f"Witaj {interaction.user.mention}!\n"
+            "**Skopiuj wzór, uzupełnij go i wyślij na tym kanale.**\n"
+            f"```markdown\n{WZORY_TICKETOW[kategoria_key]}\n```\n"
+            "⏳ **Oczekuj na odpowiedź Zarządu.**"
         ),
         color=discord.Color.from_str(kolor),
     )
@@ -2309,12 +2325,19 @@ async def utworz_ticket_lsc(
 
   embed.set_footer(text=stopka)
   wymus_max_szerokosc_embeda(embed)
+  # Zarząd pingowany przy raporcie i kontakcie; skarga i odwołanie bez pingu
+  pinguj = kategoria_key in ("raport", "kontakt_zarzad")
+  tresc = (
+      f"🔔 <@&{ROL_PING_ZARZAD_ID}> | {interaction.user.mention}"
+      if pinguj
+      else f"{interaction.user.mention} ⏳ Oczekuj na odpowiedź Zarządu."
+  )
   await kanal.send(
-      content=f"🔔 <@&{ROL_PING_ZARZAD_ID}> | {interaction.user.mention}",
+      content=tresc,
       embed=embed,
       view=widok,
       allowed_mentions=discord.AllowedMentions(
-          roles=True, users=True, everyone=False
+          roles=pinguj, users=True, everyone=False
       ),
   )
   await interaction.followup.send(
@@ -2347,7 +2370,7 @@ class WyborKategoriiTicketuSelect(discord.ui.Select):
     if wybrana == "raport":
       await interaction.response.send_modal(RaportDaneIcModal())
     else:
-      await interaction.response.send_modal(SprawaModal(wybrana))
+      await utworz_ticket_lsc(interaction, wybrana)
 
 
 class PanelTworzeniaTicketowView(discord.ui.View):
@@ -2359,46 +2382,42 @@ class PanelTworzeniaTicketowView(discord.ui.View):
 
 def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
   embed = discord.Embed(
-      title="🎫  CENTRUM TICKETÓW LSC",
+      title="🎫  CENTRUM OBSŁUGI  •  TICKETY",
       description=(
-          "### Witaj w Los Santos Customs!\n"
-          "Potrzebujesz pomocy, chcesz dołączyć do ekipy albo coś zgłosić?"
-          " Wybierz kategorię z **menu pod spodem**. Bot otworzy prywatny"
-          " kanał, który widzisz tylko Ty i Zarząd.\n"
+          "**Potrzebujesz kontaktu z Zarządem? Jesteś we właściwym miejscu.**\n"
+          "Wybierz kategorię z menu poniżej. Otworzymy prywatny kanał widoczny"
+          " tylko dla Ciebie i Zarządu.\n"
           f"{LINIA_SZEROKA}"
       ),
-      color=KOLOR_LSC_CZERWONY,
+      color=discord.Color.from_str("#C0392B"),
   )
-  sekcje = (
-      (
-          "📋  TICKET RAPORT",
-          "> Przyjęcie do LSC i raporty ze służby.\n"
-          "> **Przygotuj:** imię i nazwisko IC oraz SS przyjętego podania.",
-      ),
-      (
-          "👑  KONTAKT ZARZĄD",
-          "> Pytania, prośby i sprawy organizacyjne lub kadrowe.\n"
-          "> **Przygotuj:** krótki opis, czego potrzebujesz.",
-      ),
-      (
-          "⚖️  SKARGA",
-          "> Zgłoszenie zachowania lub sytuacji.\n"
-          "> **Przygotuj:** kto, kiedy, co się stało oraz dowody (SS / klip).",
-      ),
-      (
-          "🔻  ODWOŁANIE OD MINUSA",
-          "> Gdy uważasz, że minus jest niesłuszny.\n"
-          "> **Przygotuj:** datę, kto nadał, powód i Twoje uzasadnienie.",
-      ),
-      (
-          "📌  ZASADY TICKETÓW",
-          "• Opisz sprawę od razu i konkretnie.\n"
-          "• Nie otwieraj kilku ticketów w tej samej sprawie.\n"
-          "• Zachowaj kulturę i poczekaj na odpowiedź Zarządu.",
-      ),
+  kafelki = (
+      ("📋  RAPORT", "Przyjęcie do ekipy\ni raporty służby"),
+      ("👑  KONTAKT", "Urlop, awans,\nwspółpraca i inne"),
+      ("⚖️  SKARGA", "Zgłoszenie zachowania\n*dowody wymagane*"),
+      ("🔻  ODWOŁANIE", "Niesłuszny minus?\n*opisz swoją stronę*"),
   )
-  for nazwa, opis in sekcje:
-    embed.add_field(name=nazwa, value=opis, inline=False)
+  for i, (nazwa, opis) in enumerate(kafelki):
+    embed.add_field(name=nazwa, value=f">>> {opis}", inline=True)
+    if i % 2 == 1:
+      embed.add_field(name="\u200b", value="\u200b", inline=True)
+  embed.add_field(
+      name="🧭  JAK TO DZIAŁA?",
+      value=(
+          "`1` Wybierz kategorię  ➜  `2` Uzupełnij wzór  ➜  `3` Czekaj na"
+          " odpowiedź"
+      ),
+      inline=False,
+  )
+  embed.add_field(
+      name="📌  ZASADY",
+      value=(
+          "▫️ Jedna sprawa to jeden ticket\n"
+          "▫️ Pisz konkretnie i kulturalnie\n"
+          "▫️ Nie ponaglaj Zarządu pingami"
+      ),
+      inline=False,
+  )
   stopka = "© 2026 Los Santos Customs  •  OsloRP × System Ticketów"
   if LOGO_LSC_PATH.exists():
     logo = "attachment://logolsc.png"
@@ -6383,46 +6402,41 @@ def zbuduj_embed_panelu_plakietek() -> discord.Embed:
   embed = discord.Embed(
       title="🪪  GENERATOR PLAKIETEK",
       description=(
-          "Wygeneruj plakietkę dopasowaną do Twojej rangi i numeru odznaki.\n"
-          f"{LINIA_ODZNAKI_KOMPAKT}"
+          "**Twoja wizytówka na służbie.** Jedno kliknięcie i masz gotową"
+          " plakietkę z rangą i numerem odznaki.\n"
+          f"{LINIA_SZEROKA}"
       ),
-      color=KOLOR_LSC_CZERWONY,
+      color=KOLOR_LSC_ZLOTO,
   )
   embed.add_field(
-      name="📋  Jak założyć plakietkę?",
+      name="🎮  ZAKŁADANIE W GRZE",
       value=(
-          "> **1.** Kliknij **Generuj Plakietkę**\n"
-          "> **2.** Skopiuj tekst (`CTRL + C`)\n"
-          "> **3.** W grze otwórz czat (`T`)\n"
-          "> **4.** Wklej (`CTRL + V`) i naciśnij `ENTER`"
-      ),
-      inline=False,
-  )
-  embed.add_field(
-      name="🔘  Przyciski",
-      value=(
-          "🪪 **Generuj** · plakietka według rangi\n"
-          "💾 **Zapisz** · zapamiętaj własną plakietkę\n"
-          "✨ **Custom** · pokaż zapisaną plakietkę"
+          "`1` Kliknij **Generuj Plakietkę**\n"
+          "`2` Skopiuj tekst `CTRL + C`\n"
+          "`3` Otwórz czat `T`\n"
+          "`4` Wklej `CTRL + V` i wciśnij `ENTER`"
       ),
       inline=False,
   )
+  embed.add_field(name="🪪  GENERUJ", value=">>> Według Twojej rangi", inline=True)
+  embed.add_field(name="💾  ZAPISZ", value=">>> Własny wzór", inline=True)
+  embed.add_field(name="✨  CUSTOM", value=">>> Pokaż zapisany", inline=True)
   embed.add_field(
-      name="⚠️  Obowiązek",
+      name="⚠️  PAMIĘTAJ",
       value=(
-          "Każdy w trakcie pracy **musi mieć założoną plakietkę**.\n"
-          "*Jej brak może skutkować minusem.*"
+          "Plakietka jest **obowiązkowa** w trakcie pracy. Jej brak może"
+          " skutkować **minusem**."
       ),
       inline=False,
   )
   stopka = "© 2026 Los Santos Customs  •  OsloRP × Plakietki"
   if LOGO_LSC_PATH.exists():
     logo = "attachment://logolsc.png"
-    embed.set_author(name="LOS SANTOS CUSTOMS", icon_url=logo)
+    embed.set_author(name="LOS SANTOS CUSTOMS  •  OsloRP", icon_url=logo)
     embed.set_thumbnail(url=logo)
     embed.set_footer(text=stopka, icon_url=logo)
   else:
-    embed.set_author(name="LOS SANTOS CUSTOMS")
+    embed.set_author(name="LOS SANTOS CUSTOMS  •  OsloRP")
     embed.set_footer(text=stopka)
   return embed
 
