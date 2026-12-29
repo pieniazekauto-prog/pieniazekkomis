@@ -291,7 +291,7 @@ RECZNIE_RANGI_ODZNAK: list[dict] = [
 # Czas po którym znika ghost ping (w sekundach)
 CZAS_GHOST_PING_SEKUND = 3
 
-# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala, /dywanik, /dywaniktydzien)
+# Role uprawnione do komend kadrowych (/plus, /minus, /pochwala)
 ROLE_PLUSY_MINUSY_POCHWALY = ROLE_ZARZADU | ROLE_INZYNIER
 
 # Opcjonalny baner pod menu ticketów (np. raw link z GitHuba; None = bez obrazka)
@@ -467,39 +467,6 @@ def wyodrebnij_wielu_czlonkow(
     member = guild.get_member(uid)
     if member:
       wynik.append(member)
-  return wynik
-
-
-def wyodrebnij_pingi_osob_lub_rol(
-    tekst: str | None, guild: discord.Guild | None
-) -> list[str]:
-  if not tekst:
-    return []
-  wynik: list[str] = []
-  widziane: set[str] = set()
-
-  for match in re.finditer(r"(<@&(\d{15,22})>|<@!?(\d{15,22})>)", tekst):
-    pelny = match.group(1)
-    if match.group(2):
-      rid = int(match.group(2))
-      ping = f"<@&{rid}>" if (guild and guild.get_role(rid)) else pelny
-    else:
-      uid = int(match.group(3))
-      ping = f"<@{uid}>"
-    if ping not in widziane:
-      widziane.add(ping)
-      wynik.append(ping)
-
-  if wynik:
-    return wynik
-
-  for raw_id in re.findall(r"(?<!\d)(\d{15,22})(?!\d)", tekst):
-    uid = int(raw_id)
-    ping = f"<@{uid}>"
-    if ping not in widziane:
-      widziane.add(ping)
-      wynik.append(ping)
-
   return wynik
 
 
@@ -4061,7 +4028,6 @@ async def on_ready():
   bot.add_view(CofnijMinusView())
   bot.add_view(PotwierdzPlusInzView())
   bot.add_view(PotwierdzZmianeOdznakiView())
-  bot.add_view(PanelPlakietekView())
 
   if not SUPABASE_URL or not SUPABASE_KEY:
     print(
@@ -4108,209 +4074,8 @@ async def on_ready():
 
 
 # ==============================================================================
-# 8. KOMENDY: DYWANIK, PLUSY, MINUSY, POCHWAŁY + AWANSE/DEGRADY/ZWOLNIENIA + TICKETY + ODZNAKI
+# 8. KOMENDY: PLUSY, MINUSY, POCHWAŁY + AWANSE/DEGRADY/ZWOLNIENIA + TICKETY + ODZNAKI
 # ==============================================================================
-@bot.tree.command(
-    name="dywanik",
-    description=(
-        "[Kadra LSC] Wezwanie na dywanik jednej lub kilku osób (15 min)"
-    ),
-)
-@app_commands.describe(
-    wzywani="Jedna lub kilka osób (pingi lub ID, np. @osoba1 @osoba2)",
-    kto_wzywa=(
-        "Opcjonalnie: kto wzywa (ping/ID osoby lub roli; domyślnie Ty)"
-    ),
-    kanal=(
-        "Opcjonalnie: kanał docelowy (domyślnie kanał, na którym piszesz)"
-    ),
-)
-async def dywanik_cmd(
-    interaction: discord.Interaction,
-    wzywani: str,
-    kto_wzywa: str | None = None,
-    kanal: discord.TextChannel | None = None,
-):
-  if not czy_kadra_pmp(interaction.user) or not isinstance(
-      interaction.user, discord.Member
-  ):
-    await interaction.response.send_message(
-        "❌ Brak uprawnień do używania komendy `/dywanik`.", ephemeral=True
-    )
-    return
-  if not interaction.guild:
-    return
-
-  pingi_wzywanych = wyodrebnij_pingi_osob_lub_rol(wzywani, interaction.guild)
-  if not pingi_wzywanych:
-    await interaction.response.send_message(
-        "❌ Podaj przynajmniej jedną osobę do wezwania (ping `@osoba` lub ID).",
-        ephemeral=True,
-    )
-    return
-
-  if kto_wzywa and kto_wzywa.strip():
-    pingi_wzywajacych = wyodrebnij_pingi_osob_lub_rol(
-        kto_wzywa, interaction.guild
-    )
-    if not pingi_wzywajacych:
-      pingi_wzywajacych = [interaction.user.mention]
-  else:
-    pingi_wzywajacych = [interaction.user.mention]
-
-  docelowy_kanal = kanal or (
-      interaction.channel
-      if isinstance(interaction.channel, discord.TextChannel)
-      else None
-  )
-  if not isinstance(docelowy_kanal, discord.TextChannel):
-    await interaction.response.send_message(
-        "❌ Wybierz kanał tekstowy lub wpisz komendę na kanale tekstowym.",
-        ephemeral=True,
-    )
-    return
-
-  kto_wzywa_txt = "\n".join(pingi_wzywajacych)
-  kogo_txt = "\n".join(pingi_wzywanych)
-  ghost_ping = " ".join(pingi_wzywanych)
-
-  opis = (
-      f"**Kto Wzywa**:\n{kto_wzywa_txt}\n"
-      f"**Kogo**:\n{kogo_txt}\n\n"
-      "# Wezwanie na dywanik\n"
-      "Masz 15min aby się zjawić lub usprawiedliwić swoją nieobecność\n"
-      "<#1551290701705121853>"
-  )
-  embed = discord.Embed(
-      description=opis,
-      color=KOLOR_LSC_CZERWONY,
-      timestamp=datetime.now(timezone.utc),
-  )
-  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Wezwanie na Dywanik")
-  wymus_max_szerokosc_embeda(embed)
-
-  if ghost_ping:
-    ping_msg = await docelowy_kanal.send(
-        content=ghost_ping,
-        allowed_mentions=discord.AllowedMentions(
-            users=True, roles=False, everyone=False
-        ),
-    )
-    asyncio.create_task(_usun_wiadomosc_po_czasie(ping_msg))
-
-  await docelowy_kanal.send(
-      embed=embed,
-      allowed_mentions=discord.AllowedMentions(
-          users=True, roles=True, everyone=False
-      ),
-  )
-  await wyslij_log_komendy(
-      interaction.guild,
-      interaction.user,
-      "dywanik",
-      f"Kanał: {docelowy_kanal.mention} | Kto wzywa:"
-      f" {', '.join(pingi_wzywajacych)} | Kogo: {', '.join(pingi_wzywanych)}",
-  )
-  await interaction.response.send_message(
-      f"✅ Wysłano wezwanie na dywanik na {docelowy_kanal.mention}.",
-      ephemeral=True,
-      allowed_mentions=discord.AllowedMentions.none(),
-  )
-
-
-@bot.tree.command(
-    name="dywaniktydzien",
-    description=(
-        "[Kadra LSC] Wezwanie na dywanik — osoby zostające po spotkaniu"
-    ),
-)
-@app_commands.describe(
-    osoby="Jedna lub kilka osób zostających po spotkaniu (pingi lub ID)",
-    kanal=(
-        "Opcjonalnie: kanał docelowy (domyślnie kanał, na którym piszesz)"
-    ),
-)
-async def dywaniktydzien_cmd(
-    interaction: discord.Interaction,
-    osoby: str,
-    kanal: discord.TextChannel | None = None,
-):
-  if not czy_kadra_pmp(interaction.user) or not isinstance(
-      interaction.user, discord.Member
-  ):
-    await interaction.response.send_message(
-        "❌ Brak uprawnień do używania komendy `/dywaniktydzien`.",
-        ephemeral=True,
-    )
-    return
-  if not interaction.guild:
-    return
-
-  pingi_osob = wyodrebnij_pingi_osob_lub_rol(osoby, interaction.guild)
-  if not pingi_osob:
-    await interaction.response.send_message(
-        "❌ Podaj przynajmniej jedną osobę (ping `@osoba` lub ID).",
-        ephemeral=True,
-    )
-    return
-
-  docelowy_kanal = kanal or (
-      interaction.channel
-      if isinstance(interaction.channel, discord.TextChannel)
-      else None
-  )
-  if not isinstance(docelowy_kanal, discord.TextChannel):
-    await interaction.response.send_message(
-        "❌ Wybierz kanał tekstowy lub wpisz komendę na kanale tekstowym.",
-        ephemeral=True,
-    )
-    return
-
-  lista_osob_txt = "\n".join(pingi_osob)
-  ghost_ping = " ".join(pingi_osob)
-
-  opis = (
-      "# WEZWANIE NA DYWANIK\n"
-      "### Po spotkaniu zostają:\n\n"
-      f"{lista_osob_txt}\n\n"
-      "<#1551290701705121853>"
-  )
-  embed = discord.Embed(
-      description=opis,
-      color=KOLOR_LSC_ZLOTO,
-      timestamp=datetime.now(timezone.utc),
-  )
-  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Wezwanie na Dywanik")
-  wymus_max_szerokosc_embeda(embed)
-
-  if ghost_ping:
-    ping_msg = await docelowy_kanal.send(
-        content=ghost_ping,
-        allowed_mentions=discord.AllowedMentions(
-            users=True, roles=False, everyone=False
-        ),
-    )
-    asyncio.create_task(_usun_wiadomosc_po_czasie(ping_msg))
-
-  await docelowy_kanal.send(
-      embed=embed,
-      allowed_mentions=discord.AllowedMentions(
-          users=True, roles=False, everyone=False
-      ),
-  )
-  await wyslij_log_komendy(
-      interaction.guild,
-      interaction.user,
-      "dywaniktydzien",
-      f"Kanał: {docelowy_kanal.mention} | Osoby: {', '.join(pingi_osob)}",
-  )
-  await interaction.response.send_message(
-      f"✅ Wysłano wezwanie na {docelowy_kanal.mention}.",
-      ephemeral=True,
-      allowed_mentions=discord.AllowedMentions.none(),
-  )
-
-
 @bot.tree.command(
     name="awans",
     description="[Zarząd] Awansuj pracownika na wskazany stopień",
@@ -6264,7 +6029,7 @@ async def odznakizrob_cmd(interaction: discord.Interaction, zmiany: str):
 # --- KOMENDA PANELU TICKETÓW (TYLKO ZARZĄD LSC) ---
 @bot.tree.command(
     name="panel",
-    description="[Zarząd] Wyślij panel otwierania ticketów LSC",
+    description="[Zarząd] Wyślij panel tworzenia ticketów LSC",
 )
 async def panel_cmd(interaction: discord.Interaction):
   if not czy_zarzad(interaction.user):
@@ -6272,113 +6037,111 @@ async def panel_cmd(interaction: discord.Interaction):
         "❌ Tylko **Zarząd LSC** może wysłać panel ticketów.", ephemeral=True
     )
     return
-
-  embed = zbuduj_embed_panelu_ticketow(interaction.guild)
-  view = PanelTworzeniaTicketowView()
-
-  if isinstance(interaction.channel, discord.TextChannel):
-    await interaction.channel.send(embed=embed, view=view)
+  if not isinstance(interaction.channel, discord.TextChannel):
     await interaction.response.send_message(
-        f"✅ Wysłano panel ticketów na {interaction.channel.mention}.",
-        ephemeral=True,
+        "❌ Tej komendy użyj na zwykłym kanale tekstowym.", ephemeral=True
     )
-  else:
-    await interaction.response.send_message(embed=embed, view=view)
-
-
-@bot.event
-async def on_message(message: discord.Message):
-  if message.author.bot or not message.guild:
     return
 
-  if message.content.strip().lower() == "!odznaka":
-    if not czy_zarzad(message.author):
-      try:
-        await message.reply(
-            "❌ Tylko **Zarząd LSC** może użyć komendy `!odznaka`.",
-            mention_author=False,
-            delete_after=8,
-        )
-      except Exception:
-        pass
-      return
+  await interaction.channel.send(
+      embed=zbuduj_embed_panelu_ticketow(interaction.guild),
+      view=PanelTworzeniaTicketowView(),
+      allowed_mentions=discord.AllowedMentions.none(),
+  )
+  await interaction.response.send_message(
+      "✅ Wysłano panel ticketów na ten kanał.", ephemeral=True
+  )
 
-    if not isinstance(message.channel, (discord.TextChannel, discord.Thread)):
-      return
 
-    target = await znajdz_autora_ticketu(message.channel, None)
-    osoba_wpis = _wyciagnij_ic_z_ticketu(message.channel, None, target)
-    osoba_czysta = czysta_wartosc_kodu(osoba_wpis)
+# --- KOMENDA PREFIKSOWA !odznaka (TYLKO ZARZĄD LSC) ---
+@bot.command(name="odznaka")
+async def odznaka_prefix_cmd(ctx: commands.Context):
+  if not ctx.guild or not isinstance(ctx.author, discord.Member):
+    return
+  if not czy_zarzad(ctx.author):
+    return
+  if not isinstance(ctx.channel, (discord.TextChannel, discord.Thread)):
+    return
 
-    numer_odznaki: str | None = None
-    stan = await wczytaj_stan_odznak_async()
-    for lista in stan.get("wpisy", {}).values():
-      for item in lista:
-        if target and item.get("user_id") == target.id:
-          numer_odznaki = str(item.get("numer", "")).strip()
-          break
-        if _normalizuj_nazwe(str(item.get("osoba", ""))) == _normalizuj_nazwe(
-            osoba_wpis
-        ):
-          numer_odznaki = str(item.get("numer", "")).strip()
-          break
-      if numer_odznaki:
+  target = await znajdz_autora_ticketu(ctx.channel, None)
+  osoba_wpis = _wyciagnij_ic_z_ticketu(ctx.channel, None, target)
+  osoba_czysta = czysta_wartosc_kodu(osoba_wpis)
+
+  stan = await wczytaj_stan_odznak_async()
+  numer_odznaki: str | None = None
+
+  for lista in stan.get("wpisy", {}).values():
+    for item in lista:
+      if target and item.get("user_id") == target.id:
+        numer_odznaki = str(item.get("numer", "")).strip()
         break
+      if _normalizuj_nazwe(str(item.get("osoba", ""))) == _normalizuj_nazwe(
+          osoba_wpis
+      ):
+        numer_odznaki = str(item.get("numer", "")).strip()
+        break
+    if numer_odznaki:
+      break
 
-    if not numer_odznaki:
-      m_nr = re.match(r"^\[?(\d+)\]?", message.channel.name.strip())
-      if m_nr:
-        numer_odznaki = m_nr.group(1).strip()
-    if not numer_odznaki and target:
-      m_nick = re.match(r"^\[(\d+)\]", target.display_name.strip())
-      if m_nick:
-        numer_odznaki = m_nick.group(1).strip()
+  if not numer_odznaki:
+    match_kan = re.match(r"^(\d+)(?:[-–—\s]|$)", ctx.channel.name.strip())
+    if match_kan:
+      numer_odznaki = match_kan.group(1)
 
-    odznaka_txt = f"[{numer_odznaki}]" if numer_odznaki else "brak"
-    pracownik_linia = (
-        f"{target.mention} · **{osoba_czysta}**"
-        if target
-        else f"**{osoba_czysta}**"
-    )
+  if not numer_odznaki and target:
+    match_nick = re.match(r"^\[(\d+)\]", target.display_name.strip())
+    if match_nick:
+      numer_odznaki = match_nick.group(1)
 
-    opis_odznaka = (
-        f"# 🪪 Odznaka {odznaka_txt}\n"
-        f"👤 · **Pracownik:** {pracownik_linia}\n"
-        f"{LINIA_SZEROKA}\n"
-        f"👑 · **Sprawdził:** {message.author.mention}"
-    )
-    embed_info = discord.Embed(
-        title="🔧 LSC 🔧 | OsloRP × INFORMACJA O ODZNACE",
-        description=opis_odznaka,
-        color=KOLOR_LSC_NIEBIESKI,
-        timestamp=datetime.now(timezone.utc),
-    )
-    embed_info.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Odznaki")
-    wymus_max_szerokosc_embeda(embed_info)
+  try:
+    await ctx.message.delete()
+  except Exception:
+    pass
 
-    try:
-      await message.delete()
-    except (discord.NotFound, discord.Forbidden):
-      pass
+  nr_txt = f"[{numer_odznaki}]" if numer_odznaki else "Brak przypisanej"
+  pracownik_linia = (
+      f"{target.mention} · **{osoba_czysta}**"
+      if target
+      else f"**{osoba_czysta}**"
+  )
+  opis = (
+      f"# 🪪 Odznaka {nr_txt}\n"
+      f"👤 · **Pracownik:** {pracownik_linia}\n"
+      f"{LINIA_SZEROKA}\n"
+      f"👑 · **Sprawdził:** {ctx.author.mention}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × INFORMACJA O ODZNACE",
+      description=opis,
+      color=KOLOR_LSC_NIEBIESKI,
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Odznaki")
+  wymus_max_szerokosc_embeda(embed)
 
-    await message.channel.send(
-        embed=embed_info,
-        allowed_mentions=discord.AllowedMentions(
-            users=True, roles=False, everyone=False
-        ),
-    )
-    return
-
-  await bot.process_commands(message)
+  await ctx.channel.send(
+      embed=embed,
+      allowed_mentions=discord.AllowedMentions(
+          users=True, roles=False, everyone=False
+      ),
+  )
+  await wyslij_log_komendy(
+      ctx.guild,
+      ctx.author,
+      "!odznaka",
+      f"Kanał: `#{ctx.channel.name}` | Osoba: `{osoba_czysta}` | Odznaka:"
+      f" `{nr_txt}`",
+  )
 
 
 # ==============================================================================
-# 9. START BOTA + SERWERA FLASK
+# 9. START BOTA
 # ==============================================================================
-TOKEN = os.getenv("DISCORD_TOKEN") or os.getenv("TOKEN") or ""
+TOKEN = os.getenv("DISCORD_TOKEN") or ""
 if not TOKEN:
   raise RuntimeError(
-      "Brak tokenu bota! Ustaw zmienną środowiskową DISCORD_TOKEN na Renderze."
+      "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją w Render ->"
+      " Environment."
   )
 
 keep_alive()
