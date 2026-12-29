@@ -1323,6 +1323,30 @@ class CofnijMinusView(discord.ui.View):
     )
 
 
+class PanelPlakietekView(discord.ui.View):
+  """Trwały widok panelu plakietek zsynchronizowany z Supabase."""
+
+  def __init__(self):
+    super().__init__(timeout=None)
+
+  @discord.ui.button(
+      label="Odśwież plakietki",
+      style=discord.ButtonStyle.secondary,
+      custom_id="lsc_plakietki_odswiez_btn",
+      emoji="🔄",
+  )
+  async def odswiez_plakietki_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not interaction.guild:
+      return
+    stan = await wczytaj_stan_odznak_async()
+    await synchronizuj_embed_odznak(interaction.guild, stan)
+    await interaction.response.send_message(
+        "✅ Zsynchronizowano stan z **Supabase**.", ephemeral=True
+    )
+
+
 # ==============================================================================
 # 5. SYSTEM TICKETÓW W KATEGORII 1104250599878430790
 # ==============================================================================
@@ -4030,6 +4054,7 @@ async def on_ready():
   bot.add_view(PanelTworzeniaTicketowView())
   bot.add_view(PanelAkcjiTicketuView())
   bot.add_view(PanelRaportuTicketuView())
+  bot.add_view(PanelPlakietekView())
   bot.add_view(CofnijMinusView())
   bot.add_view(PotwierdzPlusInzView())
   bot.add_view(PotwierdzZmianeOdznakiView())
@@ -6012,11 +6037,12 @@ async def odznakizrob_cmd(interaction: discord.Interaction, zmiany: str):
       },
       kolor=KOLOR_LSC_ZLOTO,
   )
+
   await wyslij_log_komendy(
       interaction.guild,
       interaction.user,
       "odznakizrob",
-      f"`{podsumowanie_zmian}` | Potwierdzenie wysłane: `{wyslano}`",
+      f"{podsumowanie_zmian} | Potwierdzenie wysłane: `{wyslano}`",
   )
 
   info_potw = (
@@ -6033,39 +6059,47 @@ async def odznakizrob_cmd(interaction: discord.Interaction, zmiany: str):
 
 # --- KOMENDY TICKETÓW ---
 @bot.tree.command(
-    name="panel",
-    description="[Zarząd] Wyślij panel tworzenia ticketów LSC na ten kanał",
+    name="panel_ticketow",
+    description="[Zarząd] Wyślij panel otwierania ticketów na bieżący kanał",
 )
-async def panel_cmd(interaction: discord.Interaction):
+async def panel_ticketow_cmd(interaction: discord.Interaction):
   if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
         "❌ Tylko **Zarząd LSC** może wysłać panel ticketów.", ephemeral=True
     )
     return
-  if not interaction.guild or not isinstance(
-      interaction.channel, (discord.TextChannel, discord.Thread)
-  ):
+  if not isinstance(interaction.channel, discord.TextChannel):
+    await interaction.response.send_message(
+        "❌ Tę komendę można użyć tylko na zwykłym kanale tekstowym.",
+        ephemeral=True,
+    )
     return
 
+  await interaction.response.defer(ephemeral=True)
   embed = zbuduj_embed_panelu_ticketow(interaction.guild)
-  if LOGO_LSC_PATH.exists():
-    plik_logo = discord.File(LOGO_LSC_PATH, filename="logolsc.png")
-    await interaction.channel.send(
-        file=plik_logo, embed=embed, view=PanelTworzeniaTicketowView()
-    )
-  else:
-    await interaction.channel.send(
-        embed=embed, view=PanelTworzeniaTicketowView()
-    )
+  view = PanelTworzeniaTicketowView()
 
-  await interaction.response.send_message(
-      "✅ Wysłano panel ticketów LSC.", ephemeral=True
+  if LOGO_LSC_PATH.exists():
+    plik = discord.File(LOGO_LSC_PATH, filename="logolsc.png")
+    await interaction.channel.send(file=plik, embed=embed, view=view)
+  else:
+    await interaction.channel.send(embed=embed, view=view)
+
+  if isinstance(interaction.user, discord.Member):
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "panel_ticketow",
+        f"Wysłano panel ticketów na <#{interaction.channel.id}>",
+    )
+  await interaction.followup.send(
+      "✅ Wysłano panel ticketów.", ephemeral=True
   )
 
 
 @bot.tree.command(
     name="close",
-    description="[Zarząd] Zamknij aktualny ticket (wymaga dwukrotnego potwierdzenia)",
+    description="[Zarząd] Zamknij aktualny ticket (podwójne potwierdzenie)",
 )
 async def close_cmd(interaction: discord.Interaction):
   if not czy_zarzad(interaction.user):
@@ -6075,274 +6109,27 @@ async def close_cmd(interaction: discord.Interaction):
     return
   if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
     await interaction.response.send_message(
-        "❌ Tej komendy można użyć tylko na kanale lub wątku ticketu.",
+        "❌ Ta komenda działa tylko na kanale lub wątku ticketu.",
         ephemeral=True,
     )
     return
 
   await interaction.response.send_message(
-      "⚠️ **Pierwsze potwierdzenie (1/2):** Czy na pewno chcesz zamknąć ten"
-      " ticket?",
+      "⚠️ **Pierwsze potwierdzenie (1/2):** Czy chcesz zamknąć ten ticket?",
       view=PierwszePotwierdzenieZamknieciaView(),
       ephemeral=True,
   )
 
 
-@bot.tree.command(
-    name="add",
-    description="[Zarząd] Dodaj osobę do aktualnego ticketu",
-)
-@app_commands.describe(osoba="Osoba, którą chcesz dodać do ticketu")
-async def add_cmd(interaction: discord.Interaction, osoba: discord.Member):
-  if not czy_zarzad(interaction.user):
-    await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może dodawać osoby do ticketu.", ephemeral=True
-    )
-    return
-  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
-    await interaction.response.send_message(
-        "❌ Tej komendy można użyć tylko na kanale lub wątku ticketu.",
-        ephemeral=True,
-    )
-    return
-
-  if isinstance(interaction.channel, discord.Thread):
-    await interaction.channel.add_user(osoba)
-  else:
-    await interaction.channel.set_permissions(
-        osoba,
-        view_channel=True,
-        send_messages=True,
-        read_message_history=True,
-        attach_files=True,
-    )
-  await interaction.response.send_message(
-      f"✅ Dodano {osoba.mention} do tego ticketu.", ephemeral=True
-  )
-
-
-@bot.tree.command(
-    name="remove",
-    description="[Zarząd] Usuń osobę z aktualnego ticketu",
-)
-@app_commands.describe(osoba="Osoba, którą chcesz usunąć z ticketu")
-async def remove_cmd(interaction: discord.Interaction, osoba: discord.Member):
-  if not czy_zarzad(interaction.user):
-    await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może usuwać osoby z ticketu.", ephemeral=True
-    )
-    return
-  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
-    await interaction.response.send_message(
-        "❌ Tej komendy można użyć tylko na kanale lub wątku ticketu.",
-        ephemeral=True,
-    )
-    return
-
-  if isinstance(interaction.channel, discord.Thread):
-    await interaction.channel.remove_user(osoba)
-  else:
-    await interaction.channel.set_permissions(osoba, overwrite=None)
-  await interaction.response.send_message(
-      f"🔒 Usunięto {osoba.mention} z tego ticketu.", ephemeral=True
-  )
-
-
-@bot.tree.command(
-    name="rename",
-    description="[Zarząd] Zmień nazwę aktualnego ticketu",
-)
-@app_commands.describe(nowa_nazwa="Nowa nazwa kanału / ticketu")
-async def rename_cmd(interaction: discord.Interaction, nowa_nazwa: str):
-  if not czy_zarzad(interaction.user):
-    await interaction.response.send_message(
-        "❌ Tylko **Zarząd LSC** może zmienić nazwę ticketu.", ephemeral=True
-    )
-    return
-  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
-    await interaction.response.send_message(
-        "❌ Tej komendy można użyć tylko na kanale lub wątku ticketu.",
-        ephemeral=True,
-    )
-    return
-
-  czysta = normalizuj_nazwe_ticketu(nowa_nazwa)
-  if not czysta:
-    await interaction.response.send_message(
-        "❌ Podaj poprawną nazwę kanału.", ephemeral=True
-    )
-    return
-
-  await interaction.channel.edit(name=czysta)
-  await interaction.response.send_message(
-      f"✅ Zmieniono nazwę ticketu na **`{czysta}`**.", ephemeral=True
-  )
-
-
 # ==============================================================================
-# 9. KOMENDY PREFIKSOWE (!sprawdź ORAZ !tazer)
-# ==============================================================================
-@bot.command(name="sprawdź", aliases=["sprawdz"])
-async def sprawdz_prefix_cmd(ctx: commands.Context):
-  if not ctx.guild or not isinstance(ctx.author, discord.Member):
-    return
-
-  embed = discord.Embed(
-      title="🔧 LSC 🔧 | OsloRP × INFORMACJE PRACOWNIKA",
-      description=(
-          f"Cześć {ctx.author.mention}! Oto przydatne informacje:\n\n"
-          "📋 **Wzór raportu służby:**\n"
-          "```text\n"
-          "Data:\n"
-          "Godzina rozpoczęcia służby:\n"
-          "Godzina zakończenia służby:\n"
-          "Suma:\n"
-          "Suma tygodniowa:\n"
-          "```\n"
-          "⚡ **Wymiana na rolę TAZER:**\n"
-          "Wpisz **`!tazer`**, aby wymienić **2 plusy** na rolę **TAZER**."
-      ),
-      color=KOLOR_LSC_NIEBIESKI,
-  )
-  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Ticketów")
-  wymus_max_szerokosc_embeda(embed)
-  await ctx.send(
-      embed=embed,
-      allowed_mentions=discord.AllowedMentions(
-          users=True, roles=False, everyone=False
-      ),
-  )
-
-
-@bot.command(name="tazer")
-async def tazer_prefix_cmd(ctx: commands.Context):
-  if not ctx.guild or not isinstance(ctx.author, discord.Member):
-    return
-
-  pracownik = ctx.author
-  ticket_docelowy: discord.TextChannel | discord.Thread | None = None
-
-  if isinstance(ctx.channel, (discord.TextChannel, discord.Thread)):
-    autor_kanalu = await znajdz_autora_ticketu(ctx.channel, None)
-    if autor_kanalu and not czy_zarzad(autor_kanalu):
-      pracownik = autor_kanalu
-      ticket_docelowy = ctx.channel
-
-  if ticket_docelowy is None and isinstance(
-      ctx.channel, (discord.TextChannel, discord.Thread)
-  ):
-    ticket_docelowy = ctx.channel
-
-  # Blokada wymiany, gdy pracownik ma mniej niż 2 plusy
-  obecne_plusy = sprawdz_obecny_poziom_plusa(pracownik)
-  if obecne_plusy < 2:
-    await ctx.send(
-        f"❌ {pracownik.mention} Masz za małą ilość plusów (`{obecne_plusy}/20`)."
-        " Wymagane są minimum **2 plusy**, aby odebrać rangę **TAZER**.",
-        allowed_mentions=discord.AllowedMentions(
-            users=True, roles=False, everyone=False
-        ),
-    )
-    return
-
-  rola_tazer = ctx.guild.get_role(ROLA_TAZER_ID)
-  if not rola_tazer:
-    await ctx.send(
-        f"❌ Nie znaleziono roli **TAZER** o ID `{ROLA_TAZER_ID}` na serwerze.",
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    return
-
-  (
-      ok_plusy,
-      poprzedni_plus,
-      nowy_plus,
-      zabrano_faktycznie,
-      status_plusy,
-  ) = await zabierz_plusy_pracownikowi(
-      ctx.guild,
-      pracownik,
-      powod="Wymiana 2 plusów na rolę TAZER (!tazer)",
-      ilosc=2,
-  )
-  if not ok_plusy:
-    await ctx.send(
-        f"❌ Nie udało się zabrać plusów dla {format_ping_i_nick(pracownik)}:"
-        f" {status_plusy}",
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    return
-
-  nadano_role_tazer = False
-  try:
-    if rola_tazer not in pracownik.roles:
-      await pracownik.add_roles(
-          rola_tazer,
-          reason="Wymiana 2 plusów na rolę TAZER (!tazer)",
-      )
-    nadano_role_tazer = True
-  except discord.Forbidden:
-    await ctx.send(
-        "❌ Bot nie ma uprawnień, aby nadać rolę **TAZER** dla"
-        f" {format_ping_i_nick(pracownik)}.",
-        allowed_mentions=discord.AllowedMentions.none(),
-    )
-    return
-
-  osoba_info = format_ping_i_nick(pracownik)
-  opis = (
-      "👤 **INFORMACJE O PRACOWNIKU**\n"
-      f"{LINIA_SZEROKA}\n"
-      f"🪪 · **Pracownik:** {osoba_info}\n"
-      f"➖ · **Zabrano Plusów:** `{zabrano_faktycznie}`\n"
-      f"⭐ · **Stan Plusów:** `{poprzedni_plus}/20` → **`{nowy_plus}/20`**\n"
-      f"⚡ · **Nadana Rola:** {rola_tazer.mention}\n\n"
-      "📋 **DODATKOWE INFORMACJE**\n"
-      f"{LINIA_SZEROKA}\n"
-      f"⌨️ · **Zgłosił:** {format_tylko_ping(ctx.author)}"
-  )
-  embed = discord.Embed(
-      title="🔧 LSC 🔧 | OsloRP × WYMIANA NA TAZER",
-      description=opis,
-      color=KOLOR_LSC_ZLOTO,
-      timestamp=datetime.now(timezone.utc),
-  )
-  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
-
-  await wyslij_do_kanalu_pmp(
-      ctx.guild,
-      embed=embed,
-      ghost_ping_content=zbuduj_pingi_pracownikow([pracownik]),
-  )
-
-  if ticket_docelowy is not None:
-    try:
-      await ticket_docelowy.send(
-          content="# Zabrano 2 plusy za rangę TAZER",
-          allowed_mentions=discord.AllowedMentions.none(),
-      )
-    except Exception as e:
-      print(f"Błąd wysyłania komunikatu TAZER na ticket: {e}")
-
-  await wyslij_log_komendy(
-      ctx.guild,
-      ctx.author,
-      "!tazer",
-      f"Pracownik: {osoba_info} | Zabrano: `-{zabrano_faktycznie}`"
-      f" (`{poprzedni_plus}/20` -> `{nowy_plus}/20`) | Rola TAZER nadana:"
-      f" `{nadano_role_tazer}`",
-  )
-
-
-# ==============================================================================
-# 10. START APLIKACJI
+# 9. START BOTA
 # ==============================================================================
 if __name__ == "__main__":
-  token = os.getenv("DISCORD_TOKEN")
+  keep_alive()
+  token = os.getenv("DISCORD_TOKEN") or ""
   if not token:
     raise RuntimeError(
-        "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją w Render ->"
-        " Environment."
+        "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją w pliku .env lub"
+        " w ustawieniach hostingu."
     )
-  keep_alive()
   bot.run(token)
