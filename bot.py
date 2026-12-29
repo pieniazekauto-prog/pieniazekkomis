@@ -1805,35 +1805,6 @@ class RaportDaneIcModal(
     )
 
 
-class KontaktZarzadSzczegolyModal(
-    discord.ui.Modal, title="Kontakt Zarząd — LSC"
-):
-  temat_sprawy = discord.ui.TextInput(
-      label="Temat / Rodzaj sprawy",
-      placeholder="np. Skarga / Odwołanie od minusa / Sprawa do Zarządu",
-      required=True,
-      max_length=80,
-  )
-  opis_sprawy = discord.ui.TextInput(
-      label="Krótki opis / dane (opcjonalnie)",
-      style=discord.TextStyle.paragraph,
-      placeholder="Wpisz najważniejsze informacje, nick/ID lub powód...",
-      required=False,
-      max_length=600,
-  )
-
-  async def on_submit(self, interaction: discord.Interaction):
-    temat = self.temat_sprawy.value.strip() or "Kontakt Zarząd"
-    opis = self.opis_sprawy.value.strip() or None
-    await utworz_ticket_lsc(
-        interaction,
-        kategoria_key="kontakt_zarzad",
-        imie_nazwisko_ic=None,
-        temat_kontakt=temat,
-        opis_kontakt=opis,
-    )
-
-
 class OdliczanieZamknieciaView(discord.ui.View):
 
   def __init__(self, channel_id: int):
@@ -2206,78 +2177,106 @@ class PanelAkcjiTicketuView(discord.ui.View):
     )
 
 
+class SprawaModal(discord.ui.Modal):
+  tresc = discord.ui.TextInput(
+      label="Napisz, o co chodzi",
+      style=discord.TextStyle.paragraph,
+      required=True,
+      max_length=1500,
+  )
+
+  def __init__(self, kategoria_key: str):
+    super().__init__(title=KATEGORIE_SPRAW[kategoria_key][1])
+    self.kategoria_key = kategoria_key
+
+  async def on_submit(self, interaction: discord.Interaction):
+    await utworz_ticket_lsc(
+        interaction, self.kategoria_key, opis_kontakt=self.tresc.value.strip()
+    )
+
+
+# klucz: (prefiks kanału, nazwa, emoji, kolor)
+KATEGORIE_SPRAW = {
+    "kontakt_zarzad": ("zarzad", "Kontakt Zarząd", "👑", "#F1C40F"),
+    "skarga": ("skarga", "Skarga", "⚖️", "#E74C3C"),
+    "odwolanie_minus": ("odwolanie-minus", "Odwołanie od minusa", "🔻", "#9B59B6"),
+}
+
+
+def zbuduj_opis_powitalny(guild: discord.Guild, imie_ic: str) -> str:
+  emoji = discord.utils.get(guild.emojis, name="LSC")
+  lsc = str(emoji) if emoji else "🔧"
+  linia = "# ════════════════════════════\n"
+  imie = re.sub(r"[`~\n]", "", imie_ic).strip() or "Imię Nazwisko"
+  return (
+      f"# {lsc} WITAMY W LOS SANTOS CUSTOMS {lsc}\n"
+      + linia
+      + "> Zapoznaj się szczegółowo z <#1104248010113818697> - wchodząc w"
+      " szeregi LSC automatycznie go akceptujesz!\n"
+      "> Przeczytaj jakie są <#1509856390276055160> i sprawdź jak poprawnie"
+      " rozpocząć służbę na kanale <#1510734297143709896>\n"
+      "> Przygotuj się do testu na kanale <#1170451221241401464>\n"
+      + linia
+      + "## WZÓR NA RAPORT\n"
+      "```\nData:\nGodzina rozpoczęcia służby:\nGodzina zakończenia służby:\n"
+      "Suma:\nSuma tygodniowa:\n```\n"
+      + linia
+      + "## PLAKIETKA\n"
+      f"```\n/opis ~w~ LSC ~n~ ~HC_155~Praktykant ~n~~w~[~HC_118~XX~w~] {imie}\n```\n"
+      + linia
+      + "## Bez prawa jazdy kategorii B ani rusz… a już na pewno nie do pracy\n"
+      + linia
+      + f"{lsc} PO ODBIÓR JOBA ZAPRASZAMY IC DO KOGOŚ Z ZARZĄDU MASZ NA TO"
+      f" 24H! {lsc}\n\n"
+      "🏷️ Wpisz **`!odznaka`**, aby wyświetlić więcej informacji."
+  )
+
+
 async def utworz_ticket_lsc(
     interaction: discord.Interaction,
     kategoria_key: str,
     imie_nazwisko_ic: str | None = None,
-    temat_kontakt: str | None = None,
     opis_kontakt: str | None = None,
 ):
   guild = interaction.guild
   if not guild or not isinstance(interaction.user, discord.Member):
-    await interaction.response.send_message(
-        "❌ Akcja dostępna tylko na serwerze.", ephemeral=True
-    )
     return
-
+  await interaction.response.defer(ephemeral=True)
   category = guild.get_channel(KATEGORIA_TICKETY_ID)
   if not isinstance(category, discord.CategoryChannel):
-    await interaction.response.send_message(
-        f"❌ Nie znaleziono kategorii ticketów o ID `{KATEGORIA_TICKETY_ID}`.",
-        ephemeral=True,
-    )
+    await interaction.followup.send("❌ Brak kategorii ticketów.", ephemeral=True)
     return
-
-  await interaction.response.defer(ephemeral=True)
 
   if kategoria_key == "raport":
     prefiks = "raport"
-    tytul = "✦ LSC | OsloRP × TICKET RAPORT"
-    opis = (
-        f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
-        "📌 **Wyślij tutaj zrzut ekranu przyjętego podania!**\n"
-        "🏷️ **Wpisz `!sprawdź`, aby wyświetlić więcej informacji!**\n\n"
-        "**Wzór na raporty:**\n"
-        "```text\n"
-        "Data:\n"
-        "Godzina rozpoczęcia służby:\n"
-        "Godzina zakończenia służby:\n"
-        "Suma:\n"
-        "Suma tygodniowa:\n"
-        "```"
+    embed = discord.Embed(
+        description=zbuduj_opis_powitalny(guild, imie_nazwisko_ic or ""),
+        color=KOLOR_LSC_CZERWONY,
     )
-    kolor = KOLOR_LSC_ZIELONY
-    panel_view: discord.ui.View = PanelRaportuTicketuView()
+    widok: discord.ui.View = PanelRaportuTicketuView()
+    stopka = "© 2026 🔧 LSC 🔧 | OsloRP × System Ticketów"
   else:
-    prefiks = "zarzad"
-    tytul = "✦ LSC | OsloRP × KONTAKT ZARZĄD"
-    temat_czysty = czysta_wartosc_kodu(temat_kontakt or "Sprawa do Zarządu")
-    sekcja_opisu = (
-        f"\n> **Wiadomość:** *{czysta_wartosc_kodu(opis_kontakt)}*"
-        if opis_kontakt
-        else ""
+    prefiks, nazwa, ikona, kolor = KATEGORIE_SPRAW[kategoria_key]
+    embed = discord.Embed(
+        title=f"{ikona} LSC | {nazwa.upper()}",
+        description=(
+            f"Witaj {interaction.user.mention}! Zarząd odpowie najszybciej, jak"
+            f" to możliwe.\n\n**Treść zgłoszenia:**\n>>> {opis_kontakt}"
+        ),
+        color=discord.Color.from_str(kolor),
     )
-    opis = (
-        f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
-        "👑 **Kanał przeznaczony do kontaktu z Zarządem LSC** (sprawy"
-        " organizacyjne, kadrowe, skargi oraz odwołania od minusów).\n\n"
-        f"> **Wybrany temat:** **{temat_czysty}**{sekcja_opisu}\n\n"
-        "💡 *Jeśli sprawa dotyczy konkretnego zgłoszenia (np. skargi lub"
-        " odwołania od minusa), podaj szczegóły, dowody/SS oraz powód.*"
-    )
-    kolor = KOLOR_LSC_ZLOTO
-    panel_view = PanelAkcjiTicketuView()
+    widok = PanelAkcjiTicketuView()
+    stopka = f"© 2026 LSC × {nazwa} | Autor ID: {interaction.user.id}"
 
-  overwrites: dict[
-      discord.Role | discord.Member, discord.PermissionOverwrite
-  ] = {
+  dostep = discord.PermissionOverwrite(
+      view_channel=True,
+      send_messages=True,
+      read_message_history=True,
+      attach_files=True,
+  )
+  overwrites = {
       guild.default_role: discord.PermissionOverwrite(view_channel=False),
-      interaction.user: discord.PermissionOverwrite(
-          view_channel=True,
-          send_messages=True,
-          read_message_history=True,
-          attach_files=True,
-      ),
+      interaction.user: dostep,
       guild.me: discord.PermissionOverwrite(
           view_channel=True,
           send_messages=True,
@@ -2286,73 +2285,34 @@ async def utworz_ticket_lsc(
           manage_permissions=True,
       ),
   }
-
   for role_id in ROLE_ZARZADU:
-    zarzad_role = guild.get_role(role_id)
-    if zarzad_role:
-      overwrites[zarzad_role] = discord.PermissionOverwrite(
-          view_channel=True,
-          send_messages=True,
-          read_message_history=True,
-          attach_files=True,
-      )
+    rola = guild.get_role(role_id)
+    if rola:
+      overwrites[rola] = dostep
 
-  baza_nazwy = (
-      imie_nazwisko_ic if imie_nazwisko_ic else interaction.user.display_name
-  )
-  czysta_nazwa = normalizuj_nazwe_ticketu(f"{prefiks}-{baza_nazwy.lower()}")
-  if not czysta_nazwa:
-    czysta_nazwa = f"{prefiks}-{interaction.user.id}"
-
-  temat_kanalu = f"Ticket {prefiks.upper()} | Autor ID: {interaction.user.id}"
+  baza = imie_nazwisko_ic or interaction.user.display_name
+  temat = f"Ticket {prefiks.upper()} | Autor ID: {interaction.user.id}"
   if imie_nazwisko_ic:
-    temat_kanalu += f" | IC: {imie_nazwisko_ic}"
-
+    temat += f" | IC: {imie_nazwisko_ic}"
   try:
     kanal = await guild.create_text_channel(
-        name=czysta_nazwa,
-        topic=temat_kanalu[:1024],
+        name=normalizuj_nazwe_ticketu(f"{prefiks}-{baza}"),
+        topic=temat[:1024],
         overwrites=overwrites,
         category=category,
-        reason=f"Ticket LSC ({prefiks}) otwarty przez {interaction.user}",
     )
   except discord.Forbidden:
     await interaction.followup.send(
-        "❌ Bot nie ma uprawnień do tworzenia kanałów w tej kategorii.",
-        ephemeral=True,
+        "❌ Bot nie ma uprawnień do tworzenia kanałów.", ephemeral=True
     )
     return
 
-  embed = discord.Embed(
-      title=tytul,
-      description=opis,
-      color=kolor,
-      timestamp=datetime.now(timezone.utc),
-  )
-  if kategoria_key == "raport" and imie_nazwisko_ic:
-    embed.add_field(
-        name="👤 Imię i nazwisko IC",
-        value=f"```{imie_nazwisko_ic}```",
-        inline=False,
-    )
-  elif kategoria_key != "raport" and temat_kontakt:
-    embed.add_field(
-        name="📌 Temat zgłoszenia",
-        value=f"```{czysta_wartosc_kodu(temat_kontakt)}```",
-        inline=False,
-    )
-  embed.set_footer(
-      text=(
-          "OSLORP • LSC • Zarządzanie ticketem przyciskami poniżej |"
-          f" Autor ID: {interaction.user.id}"
-      )
-  )
+  embed.set_footer(text=stopka)
   wymus_max_szerokosc_embeda(embed)
-
   await kanal.send(
       content=f"🔔 <@&{ROL_PING_ZARZAD_ID}> | {interaction.user.mention}",
       embed=embed,
-      view=panel_view,
+      view=widok,
       allowed_mentions=discord.AllowedMentions(
           roles=True, users=True, everyone=False
       ),
@@ -2368,23 +2328,16 @@ class WyborKategoriiTicketuSelect(discord.ui.Select):
     options = [
         discord.SelectOption(
             label="Ticket Raport",
-            description="Wpisz Imię i nazwisko IC oraz wyślij SS podania",
+            description="Przyjęcie i raporty służby",
             value="raport",
             emoji="📋",
-        ),
-        discord.SelectOption(
-            label="Kontakt Zarząd",
-            description=(
-                "Kontakt z Zarządem LSC (sprawy, skargi, odwołania od minusów)"
-            ),
-            value="kontakt_zarzad",
-            emoji="👑",
-        ),
+        )
+    ] + [
+        discord.SelectOption(label=nazwa, value=klucz, emoji=ikona)
+        for klucz, (_, nazwa, ikona, _) in KATEGORIE_SPRAW.items()
     ]
     super().__init__(
-        placeholder="🔧 · Wybierz Interesującą Cię Kategorię!",
-        min_values=1,
-        max_values=1,
+        placeholder="🔧 · Wybierz kategorię ticketu",
         options=options,
         custom_id="lsc_ticket_category_select",
     )
@@ -2394,7 +2347,7 @@ class WyborKategoriiTicketuSelect(discord.ui.Select):
     if wybrana == "raport":
       await interaction.response.send_modal(RaportDaneIcModal())
     else:
-      await interaction.response.send_modal(KontaktZarzadSzczegolyModal())
+      await interaction.response.send_modal(SprawaModal(wybrana))
 
 
 class PanelTworzeniaTicketowView(discord.ui.View):
@@ -2405,44 +2358,30 @@ class PanelTworzeniaTicketowView(discord.ui.View):
 
 
 def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
-  opis = (
-      "Wybierz odpowiednią kategorię z **menu rozwijanego poniżej**, aby"
-      " otworzyć prywatny ticket.\n\n"
-      "### 📋 TICKET RAPORT *(Dla pracowników)*\n"
-      "> **Rejestracja służby i przyjęcia**\n"
-      "> Podaj **Imię i nazwisko IC** oraz wyślij zrzut ekranu"
-      " potwierdzający przyjęcie podania.\n"
-      f"{LINIA_SZEROKA}\n"
-      "### 👑 KONTAKT ZARZĄD *(Pozostałe sprawy)*\n"
-      "* **⚖️ Skarga / Inne zgłoszenie**\n"
-      "  ↳ *Zastosuj się do wzoru i dokładnie opisz zgłaszaną sytuację*\n"
-      "* **🔻 Odwołanie od minusa**\n"
-      "  ↳ *Wypełnij wzór odwołania od nałożonego minusa i podaj"
-      " uzasadnienie*\n"
-      "* **👑 Kontakt Zarząd**\n"
-      "  ↳ *Kontakt z Zarządem LSC w sprawach organizacyjnych i kadrowych*"
-  )
   embed = discord.Embed(
-      title="🔧 LSC  |  OsloRP × PANEL TICKETÓW",
-      description=opis,
+      title="🎫  CENTRUM TICKETÓW",
+      description=(
+          "Wybierz kategorię z **menu poniżej**, a bot otworzy prywatny kanał"
+          f" z Zarządem.\n{LINIA_ODZNAKI_KOMPAKT}"
+      ),
       color=KOLOR_LSC_CZERWONY,
   )
-
+  for nazwa, opis in (
+      ("📋  Ticket Raport", "Przyjęcie do LSC i raporty służby"),
+      ("👑  Kontakt Zarząd", "Sprawy organizacyjne i kadrowe"),
+      ("⚖️  Skarga", "Zgłoś sytuację, dołącz dowody SS / klip"),
+      ("🔻  Odwołanie od minusa", "Uważasz, że minus jest niesłuszny?"),
+  ):
+    embed.add_field(name=nazwa, value=f"> {opis}", inline=False)
+  stopka = "© 2026 Los Santos Customs  •  OsloRP × System Ticketów"
   if LOGO_LSC_PATH.exists():
-    embed.set_thumbnail(url="attachment://logolsc.png")
-    embed.set_footer(
-        text="© 2026 Los Santos Customs  •  OsloRP × System Ticketów",
-        icon_url="attachment://logolsc.png",
-    )
+    logo = "attachment://logolsc.png"
+    embed.set_author(name="LOS SANTOS CUSTOMS", icon_url=logo)
+    embed.set_thumbnail(url=logo)
+    embed.set_footer(text=stopka, icon_url=logo)
   else:
-    embed.set_footer(
-        text="© 2026 Los Santos Customs  •  OsloRP × System Ticketów",
-        icon_url=guild.icon.url if guild and guild.icon else None,
-    )
-
-  if BANNER_TICKETY_URL:
-    embed.set_image(url=BANNER_TICKETY_URL)
-
+    embed.set_author(name="LOS SANTOS CUSTOMS")
+    embed.set_footer(text=stopka)
   return embed
 
 
@@ -6108,8 +6047,15 @@ async def close_cmd(interaction: discord.Interaction):
   )
 
 
-@bot.command(name="sprawdź", aliases=["sprawdz"])
-async def sprawdz_prefix_cmd(ctx: commands.Context):
+def czy_od_mechanika(member: discord.Member) -> bool:
+  klucze = [s["key"] for s in STOPIE_HIERARCHIA]
+  dozwolone = STOPIE_HIERARCHIA[: klucze.index("mechanik") + 1]
+  role_ids = {r.id for r in member.roles}
+  return any(s["role_id"] in role_ids for s in dozwolone)
+
+
+@bot.command(name="odznaka")
+async def odznaka_prefix_cmd(ctx: commands.Context):
   if not ctx.guild:
     return
   embed = discord.Embed(
@@ -6125,7 +6071,8 @@ async def sprawdz_prefix_cmd(ctx: commands.Context):
           "Suma tygodniowa:\n"
           "```\n"
           "⚡ **Wymiana na rolę TAZER:**\n"
-          "Wpisz **`!tazer`**, aby wymienić **2 plusy** na rolę **TAZER**."
+          "Wpisz **`!tazer`**, aby wymienić **2 plusy** na rolę **TAZER**.\n"
+          "🔒 Dostępne **od rangi Mechanik** w górę. Po wymianie bot pinguje Zarząd."
       ),
       color=KOLOR_LSC_NIEBIESKI,
   )
@@ -6156,6 +6103,10 @@ async def tazer_prefix_cmd(ctx: commands.Context):
         f"ℹ️ {pracownik.mention} ma już rangę **TAZER**. Nie zabrano plusów.",
         allowed_mentions=bez_pingow,
     )
+    return
+
+  if not czy_od_mechanika(pracownik):
+    await ctx.send("❌ **TAZER** jest dostępny dopiero od rangi **Mechanik**.")
     return
 
   # 2. Czy ma co najmniej 2 plusy?
@@ -6206,7 +6157,12 @@ async def tazer_prefix_cmd(ctx: commands.Context):
       embed=embed,
       ghost_ping_content=zbuduj_pingi_pracownikow([pracownik]),
   )
-  await ctx.send("# Zabrano 2 plusy za rangę TAZER")
+  await ctx.send(
+      f"# Zabrano 2 plusy za rangę TAZER\n🔔 <@&{ROL_PING_ZARZAD_ID}>",
+      allowed_mentions=discord.AllowedMentions(
+          roles=True, users=False, everyone=False
+      ),
+  )
   await wyslij_log_komendy(
       ctx.guild,
       ctx.author,
