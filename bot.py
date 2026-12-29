@@ -2186,35 +2186,35 @@ KATEGORIE_SPRAW = {
 }
 
 WZORY_TICKETOW = {
-    "kontakt_zarzad": """👑 **LOS SANTOS CUSTOMS | KONTAKT Z ZARZĄDEM**
+    "kontakt_zarzad": """👑 LOS SANTOS CUSTOMS | KONTAKT Z ZARZĄDEM
 
-**Imię i Nazwisko (PING):** 
-**Kategoria sprawy:** (np. urlop, awans, współpraca, inne)
-**Opis sprawy:** 
-> Opisz krótko i konkretnie, z czym przychodzisz do Zarządu.
+Imię i Nazwisko (PING): 
+Kategoria sprawy: (np. urlop, awans, współpraca, inne)
+Opis sprawy: 
+Opisz krótko i konkretnie, z czym przychodzisz do Zarządu.
 
-**Dodatkowe załączniki:** (opcjonalnie)""",
-    "skarga": """⚖️ **LOS SANTOS CUSTOMS | ZGŁOSZENIE SKARGI**
+Dodatkowe załączniki: (opcjonalnie)""",
+    "skarga": """⚖️ LOS SANTOS CUSTOMS | ZGŁOSZENIE SKARGI
 
-**Twoje Imię i Nazwisko (PING):** 
-**Kogo dotyczy skarga (Numer odznaki / Imię i Nazwisko IC):** 
-**Data i godzina zdarzenia:** 
-**Rodzaj przewinienia:** (np. brak kultury, zła wycena tuningu, łamanie regulaminu)
-**Opis sytuacji:** 
-> Opisz dokładnie przebieg zdarzenia na warsztacie lub poza nim.
+Twoje Imię i Nazwisko (PING): 
+Kogo dotyczy skarga (Numer odznaki / Imię i Nazwisko IC): 
+Data i godzina zdarzenia: 
+Rodzaj przewinienia: (np. brak kultury, zła wycena tuningu, łamanie regulaminu)
+Opis sytuacji: 
+Opisz dokładnie przebieg zdarzenia na warsztacie lub poza nim.
 
-**Dowody (SS / klip / nagranie z bodycama):** 
-> Wklej linki lub załącz pliki poniżej (wymagane).""",
-    "odwolanie_minus": """🔻 **LOS SANTOS CUSTOMS | ODWOŁANIE OD MINUSA**
+Dowody (SS / klip / nagranie z bodycama): 
+Wklej linki lub załącz pliki poniżej (wymagane).""",
+    "odwolanie_minus": """🔻 LOS SANTOS CUSTOMS | ODWOŁANIE OD MINUSA
 
-**Imię i Nazwisko (PING):** 
-**Data nadania minusa:** 
-**Kto nadał karę (PING):** 
-**Powód nadania minusa:** 
-**Twoje uzasadnienie:** 
-> Wyjaśnij swoją perspektywę i dlaczego uważasz, że minus jest niesłuszny.
+Imię i Nazwisko (PING): 
+Data nadania minusa: 
+Kto nadał karę (PING): 
+Powód nadania minusa: 
+Twoje uzasadnienie: 
+Wyjaśnij swoją perspektywę i dlaczego uważasz, że minus jest niesłuszny.
 
-**Dowody na obronę (SS / klip):** (opcjonalnie)""",
+Dowody na obronę (SS / klip): (opcjonalnie)""",
 }
 
 
@@ -2276,7 +2276,7 @@ async def utworz_ticket_lsc(
         description=(
             f"Witaj {interaction.user.mention}!\n"
             "**Skopiuj wzór, uzupełnij go i wyślij na tym kanale.**\n"
-            f"```markdown\n{WZORY_TICKETOW[kategoria_key]}\n```\n"
+            f"```text\n{WZORY_TICKETOW[kategoria_key]}\n```\n"
             "⏳ **Oczekuj na odpowiedź Zarządu.**"
         ),
         color=discord.Color.from_str(kolor),
