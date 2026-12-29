@@ -1323,30 +1323,6 @@ class CofnijMinusView(discord.ui.View):
     )
 
 
-class PanelPlakietekView(discord.ui.View):
-  """Trwały widok panelu plakietek zsynchronizowany z Supabase."""
-
-  def __init__(self):
-    super().__init__(timeout=None)
-
-  @discord.ui.button(
-      label="Odśwież plakietki",
-      style=discord.ButtonStyle.secondary,
-      custom_id="lsc_plakietki_odswiez_btn",
-      emoji="🔄",
-  )
-  async def odswiez_plakietki_btn(
-      self, interaction: discord.Interaction, button: discord.ui.Button
-  ):
-    if not interaction.guild:
-      return
-    stan = await wczytaj_stan_odznak_async()
-    await synchronizuj_embed_odznak(interaction.guild, stan)
-    await interaction.response.send_message(
-        "✅ Zsynchronizowano stan z **Supabase**.", ephemeral=True
-    )
-
-
 # ==============================================================================
 # 5. SYSTEM TICKETÓW W KATEGORII 1104250599878430790
 # ==============================================================================
@@ -2788,56 +2764,48 @@ def _zapisz_plik_lokalny(stan: dict) -> None:
     print(f"Błąd zapisu lokalnego cache odznak: {e}")
 
 
-def _pobierz_z_supabase_sync() -> dict | None:
-  if not SUPABASE_URL or not SUPABASE_KEY:
-    return None
-  query = urllib.parse.urlencode({
-      "id": f"eq.{SUPABASE_ROW_ID}",
-      "select": "state",
-  })
-  url = f"{SUPABASE_URL}/rest/v1/{SUPABASE_TABLE}?{query}"
+class BladBazy(RuntimeError):
+  """Nie udało się odczytać lub zapisać danych w Supabase."""
+
+
+def _pobierz_z_supabase_sync() -> dict:
+  """Zwraca {} tylko gdy baza odpowiada, ale nie ma jeszcze danych."""
+  query = urllib.parse.urlencode(
+      {"id": f"eq.{SUPABASE_ROW_ID}", "select": "state"}
+  )
   req = urllib.request.Request(
-      url,
+      f"{SUPABASE_URL}/rest/v1/{SUPABASE_TABLE}?{query}",
       headers={
           "apikey": SUPABASE_KEY,
           "Authorization": f"Bearer {SUPABASE_KEY}",
           "Accept": "application/json",
       },
-      method="GET",
   )
   try:
     with urllib.request.urlopen(req, timeout=8) as resp:
-      raw = resp.read().decode("utf-8")
-      rows = json.loads(raw)
-      if isinstance(rows, list) and rows and isinstance(rows[0], dict):
-        state_val = rows[0].get("state")
-        if isinstance(state_val, str):
-          state_val = json.loads(state_val)
-        if isinstance(state_val, dict):
-          return state_val
-  except urllib.error.HTTPError as e:
-    print(
-        f"Supabase GET HTTPError ({e.code}):"
-        f" {e.read().decode('utf-8', errors='ignore')}"
-    )
+      rows = json.loads(resp.read().decode("utf-8"))
+    if rows == []:
+      return {}
+    state = rows[0]["state"]
+    if isinstance(state, str):
+      state = json.loads(state)
+    if not isinstance(state, dict):
+      raise ValueError("nieprawidłowy format pola state")
+    return state
   except Exception as e:
     print(f"Supabase GET błąd: {e}")
-  return None
+    raise BladBazy("Błąd odczytu z Supabase") from e
 
 
-def _zapisz_do_supabase_sync(stan: dict) -> bool:
-  if not SUPABASE_URL or not SUPABASE_KEY:
-    return False
-  url = f"{SUPABASE_URL}/rest/v1/{SUPABASE_TABLE}?on_conflict=id"
+def _zapisz_do_supabase_sync(stan: dict) -> None:
   payload = [{
       "id": SUPABASE_ROW_ID,
       "state": stan,
       "updated_at": datetime.now(timezone.utc).isoformat(),
   }]
-  data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
   req = urllib.request.Request(
-      url,
-      data=data,
+      f"{SUPABASE_URL}/rest/v1/{SUPABASE_TABLE}?on_conflict=id",
+      data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
       headers={
           "apikey": SUPABASE_KEY,
           "Authorization": f"Bearer {SUPABASE_KEY}",
@@ -2847,38 +2815,57 @@ def _zapisz_do_supabase_sync(stan: dict) -> bool:
       method="POST",
   )
   try:
-    with urllib.request.urlopen(req, timeout=8) as resp:
-      return 200 <= resp.status < 300
-  except urllib.error.HTTPError as e:
-    print(
-        f"Supabase UPSERT HTTPError ({e.code}):"
-        f" {e.read().decode('utf-8', errors='ignore')}"
-    )
+    with urllib.request.urlopen(req, timeout=8):
+      pass
   except Exception as e:
     print(f"Supabase UPSERT błąd: {e}")
-  return False
+    raise BladBazy("Błąd zapisu do Supabase") from e
+
+
+def _wczytaj_plik_lokalny() -> dict | None:
+  if not PLIK_STANU_ODZNAK.exists():
+    return None
+  try:
+    dane = json.loads(PLIK_STANU_ODZNAK.read_text(encoding="utf-8"))
+  except Exception as e:
+    # Uszkodzony plik to też nie powód, żeby zaczynać od pustej listy
+    raise BladBazy("Uszkodzony plik stan_odznak.json") from e
+  return _migracja_starego_stanu(dane)
 
 
 def wczytaj_stan_odznak() -> dict:
-  supabase_dane = _pobierz_z_supabase_sync()
-  if isinstance(supabase_dane, dict) and supabase_dane:
-    zmigrowany = _migracja_starego_stanu(supabase_dane)
-    _zapisz_plik_lokalny(zmigrowany)
-    return zmigrowany
-
-  if PLIK_STANU_ODZNAK.exists():
-    try:
-      dane = json.loads(PLIK_STANU_ODZNAK.read_text(encoding="utf-8"))
-      if isinstance(dane, dict):
-        return _migracja_starego_stanu(dane)
-    except Exception:
-      pass
-  return _domyslny_stan_odznak()
+  if SUPABASE_URL and SUPABASE_KEY:
+    # Przy błędzie leci wyjątek: nie wracamy do pustej ani starej kopii
+    dane = _pobierz_z_supabase_sync()
+    if dane:
+      stan = _migracja_starego_stanu(dane)
+      _zapisz_plik_lokalny(stan)
+      return stan
+  return _wczytaj_plik_lokalny() or _domyslny_stan_odznak()
 
 
 def zapisz_stan_odznak(stan: dict) -> None:
+  if SUPABASE_URL and SUPABASE_KEY:
+    _zapisz_do_supabase_sync(stan)
   _zapisz_plik_lokalny(stan)
-  _zapisz_do_supabase_sync(stan)
+
+
+@bot.tree.error
+async def on_app_command_error(
+    interaction: discord.Interaction, error: app_commands.AppCommandError
+):
+  oryginal = getattr(error, "original", error)
+  print(f"Błąd komendy: {oryginal!r}")
+  tekst = (
+      "❌ Baza danych jest niedostępna. Sprawdź, co zdążyło się wykonać,"
+      " i spróbuj później."
+      if isinstance(oryginal, BladBazy)
+      else "❌ Wystąpił błąd komendy."
+  )
+  if interaction.response.is_done():
+    await interaction.followup.send(tekst, ephemeral=True)
+  else:
+    await interaction.response.send_message(tekst, ephemeral=True)
 
 
 async def wczytaj_stan_odznak_async() -> dict:
@@ -6118,6 +6105,374 @@ async def close_cmd(interaction: discord.Interaction):
       "⚠️ **Pierwsze potwierdzenie (1/2):** Czy chcesz zamknąć ten ticket?",
       view=PierwszePotwierdzenieZamknieciaView(),
       ephemeral=True,
+  )
+
+
+@bot.command(name="sprawdź", aliases=["sprawdz"])
+async def sprawdz_prefix_cmd(ctx: commands.Context):
+  if not ctx.guild:
+    return
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × INFORMACJE PRACOWNIKA",
+      description=(
+          f"Cześć {ctx.author.mention}! Oto przydatne informacje:\n\n"
+          "📋 **Wzór raportu służby:**\n"
+          "```text\n"
+          "Data:\n"
+          "Godzina rozpoczęcia służby:\n"
+          "Godzina zakończenia służby:\n"
+          "Suma:\n"
+          "Suma tygodniowa:\n"
+          "```\n"
+          "⚡ **Wymiana na rolę TAZER:**\n"
+          "Wpisz **`!tazer`**, aby wymienić **2 plusy** na rolę **TAZER**."
+      ),
+      color=KOLOR_LSC_NIEBIESKI,
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Ticketów")
+  wymus_max_szerokosc_embeda(embed)
+  await ctx.send(embed=embed)
+
+
+@bot.command(name="tazer")
+async def tazer_prefix_cmd(ctx: commands.Context):
+  if not ctx.guild or not isinstance(ctx.author, discord.Member):
+    return
+
+  pracownik = ctx.author
+  autor_kanalu = await znajdz_autora_ticketu(ctx.channel, None)
+  if autor_kanalu and not czy_zarzad(autor_kanalu):
+    pracownik = autor_kanalu
+
+  bez_pingow = discord.AllowedMentions.none()
+  rola_tazer = ctx.guild.get_role(ROLA_TAZER_ID)
+  if not rola_tazer:
+    await ctx.send("❌ Nie znaleziono roli **TAZER** na serwerze.")
+    return
+
+  # 1. Najpierw: czy pracownik ma już TAZER?
+  if rola_tazer in pracownik.roles:
+    await ctx.send(
+        f"ℹ️ {pracownik.mention} ma już rangę **TAZER**. Nie zabrano plusów.",
+        allowed_mentions=bez_pingow,
+    )
+    return
+
+  # 2. Czy ma co najmniej 2 plusy?
+  obecne = sprawdz_obecny_poziom_plusa(pracownik)
+  if obecne < 2:
+    await ctx.send(
+        f"❌ {pracownik.mention} Masz za mało plusów (`{obecne}/20`)."
+        " Wymagane są minimum **2 plusy**."
+    )
+    return
+
+  # 3. Najpierw rola, żeby plusy nie przepadły, gdy nie da się jej nadać
+  try:
+    await pracownik.add_roles(rola_tazer, reason="Wymiana 2 plusów (!tazer)")
+  except discord.HTTPException:
+    await ctx.send("❌ Nie udało się nadać roli **TAZER**. Nie zabrano plusów.")
+    return
+
+  # 4. Dopiero teraz zabieramy 2 plusy
+  ok, poprzedni, nowy, zabrano, status = await zabierz_plusy_pracownikowi(
+      ctx.guild, pracownik, powod="Wymiana na TAZER (!tazer)", ilosc=2
+  )
+  if not ok:
+    await pracownik.remove_roles(rola_tazer, reason="Nieudana wymiana plusów")
+    await ctx.send(f"❌ Nie udało się zabrać plusów: {status}")
+    return
+
+  osoba_info = format_ping_i_nick(pracownik)
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × WYMIANA NA TAZER",
+      description=(
+          "👤 **INFORMACJE O PRACOWNIKU**\n"
+          f"{LINIA_SZEROKA}\n"
+          f"🪪 · **Pracownik:** {osoba_info}\n"
+          f"➖ · **Zabrano Plusów:** `{zabrano}`\n"
+          f"⭐ · **Stan Plusów:** `{poprzedni}/20` → **`{nowy}/20`**\n"
+          f"⚡ · **Nadana Rola:** {rola_tazer.mention}\n\n"
+          "📋 **DODATKOWE INFORMACJE**\n"
+          f"{LINIA_SZEROKA}\n"
+          f"⌨️ · **Zgłosił:** {format_tylko_ping(ctx.author)}"
+      ),
+      color=KOLOR_LSC_ZLOTO,
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+  await wyslij_do_kanalu_pmp(
+      ctx.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow([pracownik]),
+  )
+  await ctx.send("# Zabrano 2 plusy za rangę TAZER")
+  await wyslij_log_komendy(
+      ctx.guild,
+      ctx.author,
+      "!tazer",
+      f"Pracownik: {osoba_info} | Zabrano: `-{zabrano}`"
+      f" (`{poprzedni}/20` -> `{nowy}/20`)",
+  )
+
+
+# ==============================================================================
+# GENERATOR PLAKIETEK LSC
+# Wklej ten blok w głównym pliku bota PRZED sekcją "10. START APLIKACJI".
+# ==============================================================================
+_PLAKIETKA_RANGI = "/opis ~w~ LSC ~n~ {tytul} ~n~~w~[~HC_118~{{nr}}~w~] {{imie}}"
+
+# Kolejność ma znaczenie: bot bierze pierwszy pasujący szablon.
+SZABLONY_PLAKIETEK: list[dict] = [
+    {"nazwa": "Szef", "role_ids": [1100715969439084575],
+     "szablon": "/opis ~r~ LSC ~n~ ~w~~h~Szefowa ~h~~n~~w~[~r~{nr}~w~] ~italic~{imie}"},
+    {"nazwa": "Zastępca Szefa", "role_ids": [1100716192701878333],
+     "szablon": "/opis ~w~ LSC ~n~ ~r~~h~Zastępca Szefowej ~h~~n~~w~[~r~{nr}~w~] ~italic~{imie}"},
+    {"nazwa": "Asystent Szefa", "role_ids": [1100716295806275668],
+     "szablon": "/opis ~w~ LSC ~n~ ~HC_142~~h~Asystent Szefowej ~h~~n~~w~[~r~{nr}~w~] ~h~{imie}~h~"},
+    {"nazwa": "Kierownik", "role_ids": [1100716566250791035],
+     "szablon": "/opis ~w~ LSC ~n~ ~c~~h~Kierownik ~h~~n~~w~[~r~{nr}~w~] ~h~{imie}~h~"},
+    {"nazwa": "Inżynier", "role_ids": [1300900654323339295], "domyslny_nr": "00",
+     "szablon": "/opis ~HC_151~LSC~n~ ~HC_142~ Inżynier ~n~~w~[~HC_41~{nr}~w~]~w~{imie}"},
+    {"nazwa": "Trial Inżynier", "role_ids": [1386424398759723019], "domyslny_nr": "00",
+     "szablon": "/opis ~HC_39~LSC~n~ ~HC_112~ Trial Inżynier ~n~~w~[~HC_130~{nr}~w~]~w~{imie}"},
+    {"nazwa": "Ochrona LSC", "role_names": ["ochrona"],
+     "szablon": _PLAKIETKA_RANGI.format(tytul="~HC_159~ Ochrona LSC")},
+    {"nazwa": "Majster", "role_ids": [1100855738324242523],
+     "szablon": _PLAKIETKA_RANGI.format(tytul="~HC_159~Majster")},
+    {"nazwa": "Fachowiec", "role_ids": [1100855741126017226],
+     "szablon": _PLAKIETKA_RANGI.format(tytul="~HC_118~Fachowiec")},
+    {"nazwa": "Starszy Mechanik", "role_ids": [1100855739586719904],
+     "szablon": _PLAKIETKA_RANGI.format(tytul="~HC_166~Starszy Mechanik")},
+    {"nazwa": "Mechanik", "role_ids": [1212508173269737512],
+     "szablon": _PLAKIETKA_RANGI.format(tytul="~y~Mechanik")},
+    {"nazwa": "Młodszy Mechanik", "role_ids": [1100855942725251112],
+     "szablon": _PLAKIETKA_RANGI.format(tytul="~HC_148~Młodszy Mechanik")},
+    {"nazwa": "Praktykant", "role_ids": [1100855989256863764],
+     "szablon": _PLAKIETKA_RANGI.format(tytul="~HC_155~Praktykant")},
+    {"nazwa": "Pracownik Tygodnia", "role_names": ["pracownik tygodnia", "potw"],
+     "szablon": "/opis ~h~~HC_96~LSC~n~~HC_0~★ ~HC_211~Pracownik Tygalalala ~HC_0~★~n~~HC_96~{imie}"},
+    {"nazwa": "Event", "role_names": ["event"],
+     "szablon": "/opis ~y~ ~h~ Los Santos Customs ~n~ ~r~ ~h~ EVENT ~w~ ~n~ [{nr}]"},
+    {"nazwa": "Wolontariusz", "role_names": ["wolontariusz"],
+     "szablon": "/opis 🔧~HC_126~ LSC🔧 ~n~ ~HC_48~Wolontariusz ~n~~w~{imie}"},
+]
+
+
+def wykryj_szablon_plakietki(member: discord.Member) -> dict | None:
+  role_ids = {r.id for r in member.roles}
+  for s in SZABLONY_PLAKIETEK:
+    if role_ids.intersection(s.get("role_ids", [])):
+      return s
+  nazwy_rol = [_normalizuj_nazwe(r.name) for r in member.roles]
+  for s in SZABLONY_PLAKIETEK:
+    if any(n in nazwa for n in s.get("role_names", []) for nazwa in nazwy_rol):
+      return s
+  return None
+
+
+def generuj_tekst_plakietki(member: discord.Member, stan: dict) -> str:
+  numer, imie = None, None
+  for lista in stan.get("wpisy", {}).values():
+    for item in lista:
+      if item.get("user_id") == member.id:
+        numer = str(item.get("numer", "")).strip() or None
+        imie = str(item.get("osoba", "")).strip() or None
+        break
+    if numer:
+      break
+
+  if not numer:
+    match = re.match(r"^\[(\d+)\]", member.display_name.strip())
+    numer = match.group(1) if match else None
+  if not imie:
+    imie = re.sub(r"^\[[^\]]+\]\s*", "", member.display_name).strip() or member.name
+  imie = re.sub(r"\s+", " ", imie)
+
+  s = wykryj_szablon_plakietki(member)
+  if not s:
+    s = {"szablon": _PLAKIETKA_RANGI.format(tytul="~HC_118~Mechanik")}
+  nr = numer or s.get("domyslny_nr", "XX")
+  return s["szablon"].replace("{nr}", nr).replace("{imie}", imie)
+
+
+class ZapiszCustomPlakietkeModal(
+    discord.ui.Modal, title="Zapisz swoją plakietkę — LSC"
+):
+  plakietka_input = discord.ui.TextInput(
+      label="Wklej swoją plakietkę (/opis ...)",
+      placeholder="/opis ~r~ LSC ~n~ ...",
+      style=discord.TextStyle.paragraph,
+      required=True,
+      max_length=400,
+  )
+
+  async def on_submit(self, interaction: discord.Interaction):
+    tresc = self.plakietka_input.value.strip().replace("```", "")
+    if not tresc:
+      await interaction.response.send_message("❌ Pusta plakietka.", ephemeral=True)
+      return
+    # Zapis do Supabase może trwać dłużej niż 3 s, które daje Discord
+    await interaction.response.defer(ephemeral=True)
+    try:
+      stan = await wczytaj_stan_odznak_async()
+      stan.setdefault("custom_plakietki", {})[str(interaction.user.id)] = tresc
+      await zapisz_stan_odznak_async(stan)
+    except BladBazy:
+      await interaction.followup.send(
+          "❌ Baza jest chwilowo niedostępna. Nie zapisano, spróbuj później.",
+          ephemeral=True,
+      )
+      return
+    await interaction.followup.send(
+        f"✅ Zapisano Twoją plakietkę:\n```text\n{tresc}\n```", ephemeral=True
+    )
+
+
+class PanelPlakietekView(discord.ui.View):
+
+  def __init__(self):
+    super().__init__(timeout=None)
+
+  @discord.ui.button(
+      label="Generuj Plakietkę",
+      style=discord.ButtonStyle.primary,
+      custom_id="lsc_plakietka_generuj_btn",
+      emoji="🪪",
+  )
+  async def generuj_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not isinstance(interaction.user, discord.Member):
+      return
+    await interaction.response.defer(ephemeral=True)
+    try:
+      stan = await wczytaj_stan_odznak_async()
+    except BladBazy:
+      stan = {}  # numer i imię zostaną wzięte z nicku
+    s = wykryj_szablon_plakietki(interaction.user)
+    ranga = s["nazwa"] if s else "Mechanik (domyślna)"
+    tekst = generuj_tekst_plakietki(interaction.user, stan)
+    await interaction.followup.send(
+        f"🪪 Wykryta ranga: **{ranga}**\n"
+        "Skopiuj i wklej w grze (`T` → `CTRL + V` → `ENTER`):\n"
+        f"```text\n{tekst}\n```",
+        ephemeral=True,
+    )
+
+  @discord.ui.button(
+      label="Zapisz swoją plakietkę",
+      style=discord.ButtonStyle.secondary,
+      custom_id="lsc_plakietka_zapisz_btn",
+      emoji="💾",
+  )
+  async def zapisz_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    await interaction.response.send_modal(ZapiszCustomPlakietkeModal())
+
+  @discord.ui.button(
+      label="Wyślij plakietkę custom",
+      style=discord.ButtonStyle.success,
+      custom_id="lsc_plakietka_wyslij_custom_btn",
+      emoji="✨",
+  )
+  async def custom_btn(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    await interaction.response.defer(ephemeral=True)
+    try:
+      stan = await wczytaj_stan_odznak_async()
+    except BladBazy:
+      await interaction.followup.send(
+          "❌ Baza jest chwilowo niedostępna, spróbuj później.", ephemeral=True
+      )
+      return
+    zapisana = stan.get("custom_plakietki", {}).get(str(interaction.user.id))
+    tekst = (
+        f"✨ Twoja plakietka custom:\n```text\n{zapisana}\n```"
+        if zapisana
+        else "❌ Nie masz zapisanej plakietki. Kliknij **Zapisz swoją plakietkę**."
+    )
+    await interaction.followup.send(tekst, ephemeral=True)
+
+
+def zbuduj_embed_panelu_plakietek() -> discord.Embed:
+  embed = discord.Embed(
+      title="🪪  GENERATOR PLAKIETEK",
+      description=(
+          "Wygeneruj plakietkę dopasowaną do Twojej rangi i numeru odznaki.\n"
+          f"{LINIA_ODZNAKI_KOMPAKT}"
+      ),
+      color=KOLOR_LSC_CZERWONY,
+  )
+  embed.add_field(
+      name="📋  Jak założyć plakietkę?",
+      value=(
+          "> **1.** Kliknij **Generuj Plakietkę**\n"
+          "> **2.** Skopiuj tekst (`CTRL + C`)\n"
+          "> **3.** W grze otwórz czat (`T`)\n"
+          "> **4.** Wklej (`CTRL + V`) i naciśnij `ENTER`"
+      ),
+      inline=False,
+  )
+  embed.add_field(
+      name="🔘  Przyciski",
+      value=(
+          "🪪 **Generuj** · plakietka według rangi\n"
+          "💾 **Zapisz** · zapamiętaj własną plakietkę\n"
+          "✨ **Custom** · pokaż zapisaną plakietkę"
+      ),
+      inline=False,
+  )
+  embed.add_field(
+      name="⚠️  Obowiązek",
+      value=(
+          "Każdy w trakcie pracy **musi mieć założoną plakietkę**.\n"
+          "*Jej brak może skutkować minusem.*"
+      ),
+      inline=False,
+  )
+  stopka = "© 2026 Los Santos Customs  •  OsloRP × Plakietki"
+  if LOGO_LSC_PATH.exists():
+    logo = "attachment://logolsc.png"
+    embed.set_author(name="LOS SANTOS CUSTOMS", icon_url=logo)
+    embed.set_thumbnail(url=logo)
+    embed.set_footer(text=stopka, icon_url=logo)
+  else:
+    embed.set_author(name="LOS SANTOS CUSTOMS")
+    embed.set_footer(text=stopka)
+  return embed
+
+
+@bot.tree.command(
+    name="panel_plakietek",
+    description="[Zarząd] Wyślij panel generatora plakietek LSC",
+)
+@app_commands.describe(kanal="Kanał docelowy (domyślnie obecny)")
+async def panel_plakietek_cmd(
+    interaction: discord.Interaction, kanal: discord.TextChannel | None = None
+):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może wysłać panel plakietek.", ephemeral=True
+    )
+    return
+  docelowy = kanal or interaction.channel
+  if not isinstance(docelowy, discord.TextChannel):
+    await interaction.response.send_message(
+        "❌ Wybierz kanał tekstowy.", ephemeral=True
+    )
+    return
+
+  await interaction.response.defer(ephemeral=True)
+  embed = zbuduj_embed_panelu_plakietek()
+  kwargs: dict = {"embed": embed, "view": PanelPlakietekView()}
+  if LOGO_LSC_PATH.exists():
+    kwargs["file"] = discord.File(LOGO_LSC_PATH, filename="logolsc.png")
+  await docelowy.send(**kwargs)
+  await interaction.followup.send(
+      f"✅ Wysłano panel plakietek na {docelowy.mention}.", ephemeral=True
   )
 
 
