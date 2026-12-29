@@ -2186,35 +2186,52 @@ KATEGORIE_SPRAW = {
 }
 
 WZORY_TICKETOW = {
-    "kontakt_zarzad": """👑 LOS SANTOS CUSTOMS | KONTAKT Z ZARZĄDEM
+    "kontakt_zarzad": """Imię i Nazwisko (PING):
 
-Imię i Nazwisko (PING): 
-Kategoria sprawy: (np. urlop, awans, współpraca, inne)
-Opis sprawy: 
-Opisz krótko i konkretnie, z czym przychodzisz do Zarządu.
+Kategoria sprawy:
 
-Dodatkowe załączniki: (opcjonalnie)""",
-    "skarga": """⚖️ LOS SANTOS CUSTOMS | ZGŁOSZENIE SKARGI
+Opis sprawy:
 
-Twoje Imię i Nazwisko (PING): 
-Kogo dotyczy skarga (Numer odznaki / Imię i Nazwisko IC): 
-Data i godzina zdarzenia: 
-Rodzaj przewinienia: (np. brak kultury, zła wycena tuningu, łamanie regulaminu)
-Opis sytuacji: 
-Opisz dokładnie przebieg zdarzenia na warsztacie lub poza nim.
+Załączniki:""",
+    "skarga": """Twoje Imię i Nazwisko (PING):
 
-Dowody (SS / klip / nagranie z bodycama): 
-Wklej linki lub załącz pliki poniżej (wymagane).""",
-    "odwolanie_minus": """🔻 LOS SANTOS CUSTOMS | ODWOŁANIE OD MINUSA
+Kogo dotyczy skarga (odznaka / Imię i Nazwisko IC):
 
-Imię i Nazwisko (PING): 
-Data nadania minusa: 
-Kto nadał karę (PING): 
-Powód nadania minusa: 
-Twoje uzasadnienie: 
-Wyjaśnij swoją perspektywę i dlaczego uważasz, że minus jest niesłuszny.
+Data i godzina zdarzenia:
 
-Dowody na obronę (SS / klip): (opcjonalnie)""",
+Rodzaj przewinienia:
+
+Opis sytuacji:
+
+Dowody (SS / klip / bodycam):""",
+    "odwolanie_minus": """Imię i Nazwisko (PING):
+
+Data nadania minusa:
+
+Kto nadał karę (PING):
+
+Powód nadania minusa:
+
+Twoje uzasadnienie:
+
+Dowody (SS / klip):""",
+}
+
+WSKAZOWKI_TICKETOW = {
+    "kontakt_zarzad": (
+        "**Kategoria:** urlop, awans, współpraca lub inne",
+        "**Opis:** krótko i konkretnie, z czym przychodzisz",
+        "**Załączniki:** opcjonalnie",
+    ),
+    "skarga": (
+        "**Przewinienie:** np. brak kultury, zła wycena tuningu, łamanie regulaminu",
+        "**Opis:** przebieg zdarzenia na warsztacie lub poza nim",
+        "**Dowody:** wymagane, wklej linki lub załącz pliki",
+    ),
+    "odwolanie_minus": (
+        "**Uzasadnienie:** dlaczego uważasz, że minus jest niesłuszny",
+        "**Dowody:** opcjonalnie",
+    ),
 }
 
 
@@ -2274,10 +2291,12 @@ async def utworz_ticket_lsc(
     embed = discord.Embed(
         title=f"{ikona} LSC | {nazwa.upper()}",
         description=(
-            f"Witaj {interaction.user.mention}!\n"
-            "**Skopiuj wzór, uzupełnij go i wyślij na tym kanale.**\n"
+            f"Witaj {interaction.user.mention}!\n\n"
+            "### 📝  Skopiuj, uzupełnij i wyślij\n"
             f"```text\n{WZORY_TICKETOW[kategoria_key]}\n```\n"
-            "⏳ **Oczekuj na odpowiedź Zarządu.**"
+            "### 💡  Jak wypełnić\n"
+            + "\n\n".join(f"▫️ {w}" for w in WSKAZOWKI_TICKETOW[kategoria_key])
+            + "\n\n### ⏳  Oczekuj na odpowiedź Zarządu"
         ),
         color=discord.Color.from_str(kolor),
     )
