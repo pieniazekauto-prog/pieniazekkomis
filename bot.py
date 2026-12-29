@@ -2359,28 +2359,54 @@ class PanelTworzeniaTicketowView(discord.ui.View):
 
 def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
   embed = discord.Embed(
-      title="🎫  CENTRUM TICKETÓW",
+      title="🎫  CENTRUM TICKETÓW LSC",
       description=(
-          "Wybierz kategorię z **menu poniżej**, a bot otworzy prywatny kanał"
-          f" z Zarządem.\n{LINIA_ODZNAKI_KOMPAKT}"
+          "### Witaj w Los Santos Customs!\n"
+          "Potrzebujesz pomocy, chcesz dołączyć do ekipy albo coś zgłosić?"
+          " Wybierz kategorię z **menu pod spodem**. Bot otworzy prywatny"
+          " kanał, który widzisz tylko Ty i Zarząd.\n"
+          f"{LINIA_SZEROKA}"
       ),
       color=KOLOR_LSC_CZERWONY,
   )
-  for nazwa, opis in (
-      ("📋  Ticket Raport", "Przyjęcie do LSC i raporty służby"),
-      ("👑  Kontakt Zarząd", "Sprawy organizacyjne i kadrowe"),
-      ("⚖️  Skarga", "Zgłoś sytuację, dołącz dowody SS / klip"),
-      ("🔻  Odwołanie od minusa", "Uważasz, że minus jest niesłuszny?"),
-  ):
-    embed.add_field(name=nazwa, value=f"> {opis}", inline=False)
+  sekcje = (
+      (
+          "📋  TICKET RAPORT",
+          "> Przyjęcie do LSC i raporty ze służby.\n"
+          "> **Przygotuj:** imię i nazwisko IC oraz SS przyjętego podania.",
+      ),
+      (
+          "👑  KONTAKT ZARZĄD",
+          "> Pytania, prośby i sprawy organizacyjne lub kadrowe.\n"
+          "> **Przygotuj:** krótki opis, czego potrzebujesz.",
+      ),
+      (
+          "⚖️  SKARGA",
+          "> Zgłoszenie zachowania lub sytuacji.\n"
+          "> **Przygotuj:** kto, kiedy, co się stało oraz dowody (SS / klip).",
+      ),
+      (
+          "🔻  ODWOŁANIE OD MINUSA",
+          "> Gdy uważasz, że minus jest niesłuszny.\n"
+          "> **Przygotuj:** datę, kto nadał, powód i Twoje uzasadnienie.",
+      ),
+      (
+          "📌  ZASADY TICKETÓW",
+          "• Opisz sprawę od razu i konkretnie.\n"
+          "• Nie otwieraj kilku ticketów w tej samej sprawie.\n"
+          "• Zachowaj kulturę i poczekaj na odpowiedź Zarządu.",
+      ),
+  )
+  for nazwa, opis in sekcje:
+    embed.add_field(name=nazwa, value=opis, inline=False)
   stopka = "© 2026 Los Santos Customs  •  OsloRP × System Ticketów"
   if LOGO_LSC_PATH.exists():
     logo = "attachment://logolsc.png"
-    embed.set_author(name="LOS SANTOS CUSTOMS", icon_url=logo)
+    embed.set_author(name="LOS SANTOS CUSTOMS  •  OsloRP", icon_url=logo)
     embed.set_thumbnail(url=logo)
     embed.set_footer(text=stopka, icon_url=logo)
   else:
-    embed.set_author(name="LOS SANTOS CUSTOMS")
+    embed.set_author(name="LOS SANTOS CUSTOMS  •  OsloRP")
     embed.set_footer(text=stopka)
   return embed
 
