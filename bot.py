@@ -52,6 +52,9 @@ SUPABASE_KEY = os.getenv("SUPABASE_KEY") or ""
 SUPABASE_TABLE = "lsc_badges_state"
 SUPABASE_ROW_ID = "main"
 
+# Rola TAZER nadawana po wymianie 2 plusów
+ROLA_TAZER_ID = 1358490737301389372
+
 # Role Zarządu LSC (tickety + zatwierdzanie plusów od Inż. + "Cofnij minus" + odznaki + kadra)
 ROLE_ZARZADU = {
     1143211475637387407,  # Zarząd LSC
@@ -206,6 +209,9 @@ STOPIE_HIERARCHIA: list[dict] = [
 
 # Lokalny plik awaryjny / cache (gdy Supabase niedostępny)
 PLIK_STANU_ODZNAK = Path("stan_odznak.json")
+
+# Logo LSC wrzucone w katalog projektu
+LOGO_LSC_PATH = Path("logolsc.png")
 
 # Mapowanie zakresów odznak -> pingi ról (bez dopisywania zakresów w tekście rangi)
 RECZNIE_RANGI_ODZNAK: list[dict] = [
@@ -664,6 +670,58 @@ async def nadaj_plusy_pracownikowi(
       nowy_poziom,
       faktycznie_dodano,
       f"Nadano +{faktycznie_dodano} ({nowy_poziom}/20)",
+  )
+
+
+async def zabierz_plusy_pracownikowi(
+    guild: discord.Guild,
+    pracownik: discord.Member,
+    powod: str = "Wymiana na rolę TAZER",
+    ilosc: int = 2,
+) -> tuple[bool, int, int, int, str]:
+  ilosc = max(1, int(ilosc))
+  user_role_ids = {r.id for r in pracownik.roles}
+  poprzedni_poziom = sprawdz_obecny_poziom_plusa(pracownik)
+  faktycznie_zabrano = min(poprzedni_poziom, ilosc)
+  nowy_poziom = max(0, poprzedni_poziom - ilosc)
+
+  role_plusowe_do_zdjecia: list[discord.Role] = []
+  for poziom, role_id in ROLE_PLUSOW:
+    if poziom != nowy_poziom and role_id in user_role_ids:
+      rola = guild.get_role(role_id)
+      if rola:
+        role_plusowe_do_zdjecia.append(rola)
+
+  nowa_rola_plus: discord.Role | None = None
+  if nowy_poziom > 0:
+    nowa_rola_plus = guild.get_role(dict(ROLE_PLUSOW)[nowy_poziom])
+
+  try:
+    if role_plusowe_do_zdjecia:
+      await pracownik.remove_roles(
+          *role_plusowe_do_zdjecia,
+          reason=f"{powod} (stan plusów: {poprzedni_poziom} -> {nowy_poziom})",
+      )
+    if nowa_rola_plus and nowa_rola_plus not in pracownik.roles:
+      await pracownik.add_roles(
+          nowa_rola_plus,
+          reason=f"{powod} (ustawiono {nowy_poziom}/20)",
+      )
+  except discord.Forbidden:
+    return (
+        False,
+        poprzedni_poziom,
+        nowy_poziom,
+        0,
+        "Brak uprawnień bota do zmiany ról plusów",
+    )
+
+  return (
+      True,
+      poprzedni_poziom,
+      nowy_poziom,
+      faktycznie_zabrano,
+      f"Zabrano -{faktycznie_zabrano} plusów ({poprzedni_poziom}/20 -> {nowy_poziom}/20)",
   )
 
 
@@ -1747,6 +1805,35 @@ class RaportDaneIcModal(
     )
 
 
+class KontaktZarzadSzczegolyModal(
+    discord.ui.Modal, title="Kontakt Zarząd — LSC"
+):
+  temat_sprawy = discord.ui.TextInput(
+      label="Temat / Rodzaj sprawy",
+      placeholder="np. Skarga / Odwołanie od minusa / Sprawa do Zarządu",
+      required=True,
+      max_length=80,
+  )
+  opis_sprawy = discord.ui.TextInput(
+      label="Krótki opis / dane (opcjonalnie)",
+      style=discord.TextStyle.paragraph,
+      placeholder="Wpisz najważniejsze informacje, nick/ID lub powód...",
+      required=False,
+      max_length=600,
+  )
+
+  async def on_submit(self, interaction: discord.Interaction):
+    temat = self.temat_sprawy.value.strip() or "Kontakt Zarząd"
+    opis = self.opis_sprawy.value.strip() or None
+    await utworz_ticket_lsc(
+        interaction,
+        kategoria_key="kontakt_zarzad",
+        imie_nazwisko_ic=None,
+        temat_kontakt=temat,
+        opis_kontakt=opis,
+    )
+
+
 class OdliczanieZamknieciaView(discord.ui.View):
 
   def __init__(self, channel_id: int):
@@ -1933,68 +2020,6 @@ class PierwszePotwierdzenieZamknieciaView(discord.ui.View):
     await interaction.response.edit_message(
         content="👌 Anulowano zamykanie ticketu.", view=self
     )
-
-
-class PanelOdwolaniaMinusaView(discord.ui.View):
-
-  def __init__(self):
-    super().__init__(timeout=None)
-
-  @discord.ui.button(
-      label="Przejmij (Claim)",
-      style=discord.ButtonStyle.primary,
-      custom_id="lsc_tt_odwolanie_claim",
-      emoji="🙋‍♂️",
-  )
-  async def claim_odwolanie(
-      self, interaction: discord.Interaction, button: discord.ui.Button
-  ):
-    if not czy_zarzad(interaction.user):
-      await interaction.response.send_message(
-          "❌ Tylko **Zarząd LSC** może przejąć ticket.", ephemeral=True
-      )
-      return
-
-    button.disabled = True
-    button.label = f"Przejęty: {interaction.user.display_name[:20]}"
-    button.style = discord.ButtonStyle.success
-
-    if interaction.message and interaction.message.embeds:
-      embed = interaction.message.embeds[0].copy()
-      embed.color = KOLOR_LSC_ZIELONY
-      autor_id = _wyciagnij_id_z_tekstu(
-          embed.footer.text if embed.footer else None
-      )
-      dopisek_autor = f" | Autor ID: {autor_id}" if autor_id else ""
-      embed.set_footer(
-          text=(
-              "OSLORP • LSC • Przejął:"
-              f" {interaction.user.display_name}{dopisek_autor}"
-          )
-      )
-      wymus_max_szerokosc_embeda(embed)
-      await interaction.message.edit(embed=embed, view=self)
-    elif interaction.message:
-      await interaction.message.edit(view=self)
-
-    await interaction.response.send_message(
-        content=f"## Ticket Przejęty Przez {interaction.user.mention} ✅",
-        ephemeral=False,
-        allowed_mentions=discord.AllowedMentions(
-            users=True, roles=False, everyone=False
-        ),
-    )
-
-  @discord.ui.button(
-      label="Nazwa",
-      style=discord.ButtonStyle.secondary,
-      custom_id="lsc_tt_odwolanie_rename",
-      emoji="✏️",
-  )
-  async def nazwa_odwolanie_btn(
-      self, interaction: discord.Interaction, button: discord.ui.Button
-  ):
-    await interaction.response.send_modal(ZmienNazweTicketuModal())
 
 
 class PanelRaportuTicketuView(discord.ui.View):
@@ -2185,6 +2210,8 @@ async def utworz_ticket_lsc(
     interaction: discord.Interaction,
     kategoria_key: str,
     imie_nazwisko_ic: str | None = None,
+    temat_kontakt: str | None = None,
+    opis_kontakt: str | None = None,
 ):
   guild = interaction.guild
   if not guild or not isinstance(interaction.user, discord.Member):
@@ -2209,7 +2236,7 @@ async def utworz_ticket_lsc(
     opis = (
         f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
         "📌 **Wyślij tutaj zrzut ekranu przyjętego podania!**\n"
-        "🏷️ **Wpisz `!odznaka`, aby wyświetlić więcej informacji!**\n\n"
+        "🏷️ **Wpisz `!sprawdź`, aby wyświetlić więcej informacji!**\n\n"
         "**Wzór na raporty:**\n"
         "```text\n"
         "Data:\n"
@@ -2221,48 +2248,22 @@ async def utworz_ticket_lsc(
     )
     kolor = KOLOR_LSC_ZIELONY
     panel_view: discord.ui.View = PanelRaportuTicketuView()
-  elif kategoria_key == "skarga":
-    prefiks = "skarga"
-    tytul = "✦ LSC | OsloRP × SKARGA / INNE ZGŁOSZENIE"
-    opis = (
-        f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
-        "**Skarga — zastosuj się do wzoru:**\n"
-        "> **Data:** *kiedy wydarzyła się zgłaszana sytuacja*\n"
-        "> **Osoba Zgłaszająca:** \n"
-        "> **Osoba Zgłaszana:** \n"
-        "> **Powód skargi:** `opis czego dotyczy skarga`\n"
-        "> **Dowody SS / Klip:** "
-    )
-    kolor = KOLOR_LSC_CZERWONY
-    panel_view = PanelAkcjiTicketuView()
-  elif kategoria_key == "odwolanie_minus":
-    prefiks = "odwolanie-minus"
-    tytul = "✦ LSC | OsloRP × ODWOŁANIE OD MINUSA"
-    nick_autor = czysta_wartosc_kodu(interaction.user.display_name)
-    opis = (
-        f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
-        "**Wypełnij poniższy wzór:**\n"
-        "```text\n"
-        f"Temat ticketu: Odwołanie od minusa – {nick_autor}\n"
-        "1. Twój nick / ID konta:\n"
-        "2. Data i godzina otrzymania kary:\n"
-        "3. Osoba nadająca minusa (nick/ranga):\n"
-        "4. Powód nałożenia kary:\n"
-        "5. Uzasadnienie odwołania (opis sytuacji):\n"
-        "[Wpisz tutaj krótkie wyjaśnienie, dlaczego uważasz, że kara jest"
-        " niesłuszna – np. opis przebiegu zdarzenia, wskazanie na"
-        " nieporozumienie lub błąd techniczny]\n"
-        "```"
-    )
-    kolor = KOLOR_LSC_FIOLET
-    panel_view = PanelOdwolaniaMinusaView()
   else:
     prefiks = "zarzad"
     tytul = "✦ LSC | OsloRP × KONTAKT ZARZĄD"
+    temat_czysty = czysta_wartosc_kodu(temat_kontakt or "Sprawa do Zarządu")
+    sekcja_opisu = (
+        f"\n> **Wiadomość:** *{czysta_wartosc_kodu(opis_kontakt)}*"
+        if opis_kontakt
+        else ""
+    )
     opis = (
         f"Witaj {format_tylko_nick(interaction.user)}!\n\n"
-        "👑 **Opisz dokładnie sprawę, z którą kontaktujesz się z Zarządem"
-        " LSC.** Zarząd odpowie najszybciej jak to możliwe."
+        "👑 **Kanał przeznaczony do kontaktu z Zarządem LSC** (sprawy"
+        " organizacyjne, kadrowe, skargi oraz odwołania od minusów).\n\n"
+        f"> **Wybrany temat:** **{temat_czysty}**{sekcja_opisu}\n\n"
+        "💡 *Jeśli sprawa dotyczy konkretnego zgłoszenia (np. skargi lub"
+        " odwołania od minusa), podaj szczegóły, dowody/SS oraz powód.*"
     )
     kolor = KOLOR_LSC_ZLOTO
     panel_view = PanelAkcjiTicketuView()
@@ -2334,6 +2335,12 @@ async def utworz_ticket_lsc(
         value=f"```{imie_nazwisko_ic}```",
         inline=False,
     )
+  elif kategoria_key != "raport" and temat_kontakt:
+    embed.add_field(
+        name="📌 Temat zgłoszenia",
+        value=f"```{czysta_wartosc_kodu(temat_kontakt)}```",
+        inline=False,
+    )
   embed.set_footer(
       text=(
           "OSLORP • LSC • Zarządzanie ticketem przyciskami poniżej |"
@@ -2366,20 +2373,10 @@ class WyborKategoriiTicketuSelect(discord.ui.Select):
             emoji="📋",
         ),
         discord.SelectOption(
-            label="Skarga / Inne zgłoszenie",
-            description="Wypełnij wzór skargi i załącz dowody SS / Klip",
-            value="skarga",
-            emoji="⚖️",
-        ),
-        discord.SelectOption(
-            label="Odwołanie od minusa",
-            description="Wypełnij wzór odwołania i uzasadnij sytuację",
-            value="odwolanie_minus",
-            emoji="🔻",
-        ),
-        discord.SelectOption(
             label="Kontakt Zarząd",
-            description="Bezpośredni kontakt z Zarządem LSC",
+            description=(
+                "Kontakt z Zarządem LSC (sprawy, skargi, odwołania od minusów)"
+            ),
             value="kontakt_zarzad",
             emoji="👑",
         ),
@@ -2397,7 +2394,7 @@ class WyborKategoriiTicketuSelect(discord.ui.Select):
     if wybrana == "raport":
       await interaction.response.send_modal(RaportDaneIcModal())
     else:
-      await utworz_ticket_lsc(interaction, wybrana)
+      await interaction.response.send_modal(KontaktZarzadSzczegolyModal())
 
 
 class PanelTworzeniaTicketowView(discord.ui.View):
@@ -2409,34 +2406,43 @@ class PanelTworzeniaTicketowView(discord.ui.View):
 
 def zbuduj_embed_panelu_ticketow(guild: discord.Guild | None) -> discord.Embed:
   opis = (
-      "📋 *· Jeżeli chcesz **otworzyć** ticketa, to **wybierz** odpowiednią"
-      " opcję z **menu poniżej**.*\n\n"
-      "**Raporty**\n"
-      "× [ 📋 ] × **Ticket Raport**\n"
-      "↳ *Podaj **Imię i nazwisko IC** oraz wyślij zrzut ekranu potwierdzający"
-      " przyjęcie podania!*\n"
-      "× [ ⚖️ ] × **Skarga / Inne zgłoszenie**\n"
-      "↳ *W tickecie zastosuj się do wzoru i dokładnie opisz zgłaszaną"
-      " sytuację*\n"
-      "× [ 🔻 ] × **Odwołanie od minusa**\n"
-      "↳ *Wypełnij wzór odwołania od nałożonego minusa i podaj"
-      " uzasadnienie*\n\n"
-      "**Zarząd**\n"
-      "× [ 👑 ] × **Kontakt Zarząd**\n"
-      "↳ *Kontakt z Zarządem LSC w sprawach organizacyjnych i kadrowych*"
+      "Wybierz odpowiednią kategorię z **menu rozwijanego poniżej**, aby"
+      " otworzyć prywatny ticket.\n\n"
+      "### 📋 TICKET RAPORT *(Dla pracowników)*\n"
+      "> **Rejestracja służby i przyjęcia**\n"
+      "> Podaj **Imię i nazwisko IC** oraz wyślij zrzut ekranu"
+      " potwierdzający przyjęcie podania.\n"
+      f"{LINIA_SZEROKA}\n"
+      "### 👑 KONTAKT ZARZĄD *(Pozostałe sprawy)*\n"
+      "* **⚖️ Skarga / Inne zgłoszenie**\n"
+      "  ↳ *Zastosuj się do wzoru i dokładnie opisz zgłaszaną sytuację*\n"
+      "* **🔻 Odwołanie od minusa**\n"
+      "  ↳ *Wypełnij wzór odwołania od nałożonego minusa i podaj"
+      " uzasadnienie*\n"
+      "* **👑 Kontakt Zarząd**\n"
+      "  ↳ *Kontakt z Zarządem LSC w sprawach organizacyjnych i kadrowych*"
   )
   embed = discord.Embed(
-      title="🔧 LSC 🔧 | OsloRP × TICKETY",
+      title="🔧 LSC  |  OsloRP × PANEL TICKETÓW",
       description=opis,
       color=KOLOR_LSC_CZERWONY,
   )
+
+  if LOGO_LSC_PATH.exists():
+    embed.set_thumbnail(url="attachment://logolsc.png")
+    embed.set_footer(
+        text="© 2026 Los Santos Customs  •  OsloRP × System Ticketów",
+        icon_url="attachment://logolsc.png",
+    )
+  else:
+    embed.set_footer(
+        text="© 2026 Los Santos Customs  •  OsloRP × System Ticketów",
+        icon_url=guild.icon.url if guild and guild.icon else None,
+    )
+
   if BANNER_TICKETY_URL:
     embed.set_image(url=BANNER_TICKETY_URL)
-  embed.set_footer(
-      text="© 2026 🔧 LSC 🔧 | OsloRP × Panel Ticketów",
-      icon_url=guild.icon.url if guild and guild.icon else None,
-  )
-  wymus_max_szerokosc_embeda(embed)
+
   return embed
 
 
@@ -4024,7 +4030,6 @@ async def on_ready():
   bot.add_view(PanelTworzeniaTicketowView())
   bot.add_view(PanelAkcjiTicketuView())
   bot.add_view(PanelRaportuTicketuView())
-  bot.add_view(PanelOdwolaniaMinusaView())
   bot.add_view(CofnijMinusView())
   bot.add_view(PotwierdzPlusInzView())
   bot.add_view(PotwierdzZmianeOdznakiView())
@@ -6026,10 +6031,10 @@ async def odznakizrob_cmd(interaction: discord.Interaction, zmiany: str):
   )
 
 
-# --- KOMENDA PANELU TICKETÓW (TYLKO ZARZĄD LSC) ---
+# --- KOMENDY TICKETÓW ---
 @bot.tree.command(
     name="panel",
-    description="[Zarząd] Wyślij panel tworzenia ticketów LSC",
+    description="[Zarząd] Wyślij panel tworzenia ticketów LSC na ten kanał",
 )
 async def panel_cmd(interaction: discord.Interaction):
   if not czy_zarzad(interaction.user):
@@ -6037,112 +6042,307 @@ async def panel_cmd(interaction: discord.Interaction):
         "❌ Tylko **Zarząd LSC** może wysłać panel ticketów.", ephemeral=True
     )
     return
-  if not isinstance(interaction.channel, discord.TextChannel):
+  if not interaction.guild or not isinstance(
+      interaction.channel, (discord.TextChannel, discord.Thread)
+  ):
+    return
+
+  embed = zbuduj_embed_panelu_ticketow(interaction.guild)
+  if LOGO_LSC_PATH.exists():
+    plik_logo = discord.File(LOGO_LSC_PATH, filename="logolsc.png")
+    await interaction.channel.send(
+        file=plik_logo, embed=embed, view=PanelTworzeniaTicketowView()
+    )
+  else:
+    await interaction.channel.send(
+        embed=embed, view=PanelTworzeniaTicketowView()
+    )
+
+  await interaction.response.send_message(
+      "✅ Wysłano panel ticketów LSC.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="close",
+    description="[Zarząd] Zamknij aktualny ticket (wymaga dwukrotnego potwierdzenia)",
+)
+async def close_cmd(interaction: discord.Interaction):
+  if not czy_zarzad(interaction.user):
     await interaction.response.send_message(
-        "❌ Tej komendy użyj na zwykłym kanale tekstowym.", ephemeral=True
+        "❌ Tylko **Zarząd LSC** może zamknąć ticket.", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Tej komendy można użyć tylko na kanale lub wątku ticketu.",
+        ephemeral=True,
     )
     return
 
-  await interaction.channel.send(
-      embed=zbuduj_embed_panelu_ticketow(interaction.guild),
-      view=PanelTworzeniaTicketowView(),
-      allowed_mentions=discord.AllowedMentions.none(),
-  )
   await interaction.response.send_message(
-      "✅ Wysłano panel ticketów na ten kanał.", ephemeral=True
+      "⚠️ **Pierwsze potwierdzenie (1/2):** Czy na pewno chcesz zamknąć ten"
+      " ticket?",
+      view=PierwszePotwierdzenieZamknieciaView(),
+      ephemeral=True,
   )
 
 
-# --- KOMENDA PREFIKSOWA !odznaka (TYLKO ZARZĄD LSC) ---
-@bot.command(name="odznaka")
-async def odznaka_prefix_cmd(ctx: commands.Context):
+@bot.tree.command(
+    name="add",
+    description="[Zarząd] Dodaj osobę do aktualnego ticketu",
+)
+@app_commands.describe(osoba="Osoba, którą chcesz dodać do ticketu")
+async def add_cmd(interaction: discord.Interaction, osoba: discord.Member):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może dodawać osoby do ticketu.", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Tej komendy można użyć tylko na kanale lub wątku ticketu.",
+        ephemeral=True,
+    )
+    return
+
+  if isinstance(interaction.channel, discord.Thread):
+    await interaction.channel.add_user(osoba)
+  else:
+    await interaction.channel.set_permissions(
+        osoba,
+        view_channel=True,
+        send_messages=True,
+        read_message_history=True,
+        attach_files=True,
+    )
+  await interaction.response.send_message(
+      f"✅ Dodano {osoba.mention} do tego ticketu.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="remove",
+    description="[Zarząd] Usuń osobę z aktualnego ticketu",
+)
+@app_commands.describe(osoba="Osoba, którą chcesz usunąć z ticketu")
+async def remove_cmd(interaction: discord.Interaction, osoba: discord.Member):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może usuwać osoby z ticketu.", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Tej komendy można użyć tylko na kanale lub wątku ticketu.",
+        ephemeral=True,
+    )
+    return
+
+  if isinstance(interaction.channel, discord.Thread):
+    await interaction.channel.remove_user(osoba)
+  else:
+    await interaction.channel.set_permissions(osoba, overwrite=None)
+  await interaction.response.send_message(
+      f"🔒 Usunięto {osoba.mention} z tego ticketu.", ephemeral=True
+  )
+
+
+@bot.tree.command(
+    name="rename",
+    description="[Zarząd] Zmień nazwę aktualnego ticketu",
+)
+@app_commands.describe(nowa_nazwa="Nowa nazwa kanału / ticketu")
+async def rename_cmd(interaction: discord.Interaction, nowa_nazwa: str):
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może zmienić nazwę ticketu.", ephemeral=True
+    )
+    return
+  if not isinstance(interaction.channel, (discord.TextChannel, discord.Thread)):
+    await interaction.response.send_message(
+        "❌ Tej komendy można użyć tylko na kanale lub wątku ticketu.",
+        ephemeral=True,
+    )
+    return
+
+  czysta = normalizuj_nazwe_ticketu(nowa_nazwa)
+  if not czysta:
+    await interaction.response.send_message(
+        "❌ Podaj poprawną nazwę kanału.", ephemeral=True
+    )
+    return
+
+  await interaction.channel.edit(name=czysta)
+  await interaction.response.send_message(
+      f"✅ Zmieniono nazwę ticketu na **`{czysta}`**.", ephemeral=True
+  )
+
+
+# ==============================================================================
+# 9. KOMENDY PREFIKSOWE (!sprawdź ORAZ !tazer)
+# ==============================================================================
+@bot.command(name="sprawdź", aliases=["sprawdz"])
+async def sprawdz_prefix_cmd(ctx: commands.Context):
   if not ctx.guild or not isinstance(ctx.author, discord.Member):
     return
-  if not czy_zarzad(ctx.author):
-    return
-  if not isinstance(ctx.channel, (discord.TextChannel, discord.Thread)):
-    return
 
-  target = await znajdz_autora_ticketu(ctx.channel, None)
-  osoba_wpis = _wyciagnij_ic_z_ticketu(ctx.channel, None, target)
-  osoba_czysta = czysta_wartosc_kodu(osoba_wpis)
-
-  stan = await wczytaj_stan_odznak_async()
-  numer_odznaki: str | None = None
-
-  for lista in stan.get("wpisy", {}).values():
-    for item in lista:
-      if target and item.get("user_id") == target.id:
-        numer_odznaki = str(item.get("numer", "")).strip()
-        break
-      if _normalizuj_nazwe(str(item.get("osoba", ""))) == _normalizuj_nazwe(
-          osoba_wpis
-      ):
-        numer_odznaki = str(item.get("numer", "")).strip()
-        break
-    if numer_odznaki:
-      break
-
-  if not numer_odznaki:
-    match_kan = re.match(r"^(\d+)(?:[-–—\s]|$)", ctx.channel.name.strip())
-    if match_kan:
-      numer_odznaki = match_kan.group(1)
-
-  if not numer_odznaki and target:
-    match_nick = re.match(r"^\[(\d+)\]", target.display_name.strip())
-    if match_nick:
-      numer_odznaki = match_nick.group(1)
-
-  try:
-    await ctx.message.delete()
-  except Exception:
-    pass
-
-  nr_txt = f"[{numer_odznaki}]" if numer_odznaki else "Brak przypisanej"
-  pracownik_linia = (
-      f"{target.mention} · **{osoba_czysta}**"
-      if target
-      else f"**{osoba_czysta}**"
-  )
-  opis = (
-      f"# 🪪 Odznaka {nr_txt}\n"
-      f"👤 · **Pracownik:** {pracownik_linia}\n"
-      f"{LINIA_SZEROKA}\n"
-      f"👑 · **Sprawdził:** {ctx.author.mention}"
-  )
   embed = discord.Embed(
-      title="🔧 LSC 🔧 | OsloRP × INFORMACJA O ODZNACE",
-      description=opis,
+      title="🔧 LSC 🔧 | OsloRP × INFORMACJE PRACOWNIKA",
+      description=(
+          f"Cześć {ctx.author.mention}! Oto przydatne informacje:\n\n"
+          "📋 **Wzór raportu służby:**\n"
+          "```text\n"
+          "Data:\n"
+          "Godzina rozpoczęcia służby:\n"
+          "Godzina zakończenia służby:\n"
+          "Suma:\n"
+          "Suma tygodniowa:\n"
+          "```\n"
+          "⚡ **Wymiana na rolę TAZER:**\n"
+          "Wpisz **`!tazer`**, aby wymienić **2 plusy** na rolę **TAZER**."
+      ),
       color=KOLOR_LSC_NIEBIESKI,
-      timestamp=datetime.now(timezone.utc),
   )
-  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Odznaki")
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Ticketów")
   wymus_max_szerokosc_embeda(embed)
-
-  await ctx.channel.send(
+  await ctx.send(
       embed=embed,
       allowed_mentions=discord.AllowedMentions(
           users=True, roles=False, everyone=False
       ),
   )
+
+
+@bot.command(name="tazer")
+async def tazer_prefix_cmd(ctx: commands.Context):
+  if not ctx.guild or not isinstance(ctx.author, discord.Member):
+    return
+
+  pracownik = ctx.author
+  ticket_docelowy: discord.TextChannel | discord.Thread | None = None
+
+  if isinstance(ctx.channel, (discord.TextChannel, discord.Thread)):
+    autor_kanalu = await znajdz_autora_ticketu(ctx.channel, None)
+    if autor_kanalu and not czy_zarzad(autor_kanalu):
+      pracownik = autor_kanalu
+      ticket_docelowy = ctx.channel
+
+  if ticket_docelowy is None and isinstance(
+      ctx.channel, (discord.TextChannel, discord.Thread)
+  ):
+    ticket_docelowy = ctx.channel
+
+  # Blokada wymiany, gdy pracownik ma mniej niż 2 plusy
+  obecne_plusy = sprawdz_obecny_poziom_plusa(pracownik)
+  if obecne_plusy < 2:
+    await ctx.send(
+        f"❌ {pracownik.mention} Masz za małą ilość plusów (`{obecne_plusy}/20`)."
+        " Wymagane są minimum **2 plusy**, aby odebrać rangę **TAZER**.",
+        allowed_mentions=discord.AllowedMentions(
+            users=True, roles=False, everyone=False
+        ),
+    )
+    return
+
+  rola_tazer = ctx.guild.get_role(ROLA_TAZER_ID)
+  if not rola_tazer:
+    await ctx.send(
+        f"❌ Nie znaleziono roli **TAZER** o ID `{ROLA_TAZER_ID}` na serwerze.",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return
+
+  (
+      ok_plusy,
+      poprzedni_plus,
+      nowy_plus,
+      zabrano_faktycznie,
+      status_plusy,
+  ) = await zabierz_plusy_pracownikowi(
+      ctx.guild,
+      pracownik,
+      powod="Wymiana 2 plusów na rolę TAZER (!tazer)",
+      ilosc=2,
+  )
+  if not ok_plusy:
+    await ctx.send(
+        f"❌ Nie udało się zabrać plusów dla {format_ping_i_nick(pracownik)}:"
+        f" {status_plusy}",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return
+
+  nadano_role_tazer = False
+  try:
+    if rola_tazer not in pracownik.roles:
+      await pracownik.add_roles(
+          rola_tazer,
+          reason="Wymiana 2 plusów na rolę TAZER (!tazer)",
+      )
+    nadano_role_tazer = True
+  except discord.Forbidden:
+    await ctx.send(
+        "❌ Bot nie ma uprawnień, aby nadać rolę **TAZER** dla"
+        f" {format_ping_i_nick(pracownik)}.",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return
+
+  osoba_info = format_ping_i_nick(pracownik)
+  opis = (
+      "👤 **INFORMACJE O PRACOWNIKU**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"🪪 · **Pracownik:** {osoba_info}\n"
+      f"➖ · **Zabrano Plusów:** `{zabrano_faktycznie}`\n"
+      f"⭐ · **Stan Plusów:** `{poprzedni_plus}/20` → **`{nowy_plus}/20`**\n"
+      f"⚡ · **Nadana Rola:** {rola_tazer.mention}\n\n"
+      "📋 **DODATKOWE INFORMACJE**\n"
+      f"{LINIA_SZEROKA}\n"
+      f"⌨️ · **Zgłosił:** {format_tylko_ping(ctx.author)}"
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × WYMIANA NA TAZER",
+      description=opis,
+      color=KOLOR_LSC_ZLOTO,
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+
+  await wyslij_do_kanalu_pmp(
+      ctx.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow([pracownik]),
+  )
+
+  if ticket_docelowy is not None:
+    try:
+      await ticket_docelowy.send(
+          content="# Zabrano 2 plusy za rangę TAZER",
+          allowed_mentions=discord.AllowedMentions.none(),
+      )
+    except Exception as e:
+      print(f"Błąd wysyłania komunikatu TAZER na ticket: {e}")
+
   await wyslij_log_komendy(
       ctx.guild,
       ctx.author,
-      "!odznaka",
-      f"Kanał: `#{ctx.channel.name}` | Osoba: `{osoba_czysta}` | Odznaka:"
-      f" `{nr_txt}`",
+      "!tazer",
+      f"Pracownik: {osoba_info} | Zabrano: `-{zabrano_faktycznie}`"
+      f" (`{poprzedni_plus}/20` -> `{nowy_plus}/20`) | Rola TAZER nadana:"
+      f" `{nadano_role_tazer}`",
   )
 
 
 # ==============================================================================
-# 9. START BOTA
+# 10. START APLIKACJI
 # ==============================================================================
-TOKEN = os.getenv("DISCORD_TOKEN") or ""
-if not TOKEN:
-  raise RuntimeError(
-      "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją w Render ->"
-      " Environment."
-  )
-
-keep_alive()
-bot.run(TOKEN)
+if __name__ == "__main__":
+  token = os.getenv("DISCORD_TOKEN")
+  if not token:
+    raise RuntimeError(
+        "Brak zmiennej środowiskowej DISCORD_TOKEN! Ustaw ją w Render ->"
+        " Environment."
+    )
+  keep_alive()
+  bot.run(token)
