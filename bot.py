@@ -584,6 +584,32 @@ async def wyslij_do_kanalu_awansow(
       print(f"Błąd wysyłania na kanał awanse-degrady: {e}")
 
 
+KANALY_LOGOW = {
+    "kadry": (1587637170779459624, "👔", "LOG KADROWY", "#3498DB"),
+    "plusy": (1587637207378825268, "⭐", "PLUSY / MINUSY", "#F1C40F"),
+    "odznaki": (1587637242141216911, "🪪", "LOG ODZNAK", "#9B59B6"),
+    "dostawy": (1587637278463885432, "🚚", "LOG DOSTAWY", "#E67E22"),
+    "tickety": (1587637319912132638, "🎫", "LOG TICKETU", "#2ECC71"),
+}
+
+
+def rodzaj_logu(komenda: str) -> str | None:
+  k = komenda.lower()
+  if "odzn" in k and "nadaj_job ->" in k:
+    return "odznaki"
+  if k in ("awans", "degrad", "zwolnienie", "podsumowanie", "nadaj_job"):
+    return "kadry"
+  if any(s in k for s in ("plus", "minus", "pochwal", "tazer")):
+    return "plusy"
+  if "odzn" in k or k in ("zmiendane", "potwierdz_zmiane_w_grze"):
+    return "odznaki"
+  if k == "dostawa":
+    return "dostawy"
+  if k in ("close", "panel_ticketow"):
+    return "tickety"
+  return None
+
+
 async def wyslij_log_komendy(
     guild: discord.Guild | None,
     wywolujacy: discord.Member,
@@ -592,25 +618,28 @@ async def wyslij_log_komendy(
 ):
   if not guild:
     return
-  ch = guild.get_channel(KANAL_LOGI_KOMEND_ID)
-  if isinstance(ch, discord.TextChannel):
-    embed = discord.Embed(
-        title="🛠️ LOG KOMENDY • LSC (OSLORP)",
-        description=szczegoly,
-        color=KOLOR_LSC_FIOLET,
-        timestamp=datetime.now(timezone.utc),
-    )
-    embed.add_field(name="👑 Użył", value=wywolujacy.mention, inline=True)
-    embed.add_field(name="⌨️ Komenda", value=f"`{komenda}`", inline=True)
-    embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Logi Komend")
-    wymus_max_szerokosc_embeda(embed)
-    try:
-      await ch.send(
-          embed=embed,
-          allowed_mentions=discord.AllowedMentions.none(),
-      )
-    except Exception as e:
-      print(f"Błąd wysyłania logu komendy: {e}")
+  kanal_id, ikona, nazwa, kolor = KANALY_LOGOW.get(
+      rodzaj_logu(komenda), (KANAL_LOGI_KOMEND_ID, "🛠️", "LOG KOMENDY", "#95A5A6")
+  )
+  ch = guild.get_channel(kanal_id)
+  if not isinstance(ch, discord.TextChannel):
+    print(f"Brak kanału logów {kanal_id}")
+    return
+  linie = "\n".join(f"▫️ {c.strip()}" for c in szczegoly.split(" | "))
+  embed = discord.Embed(
+      title=f"{ikona}  {nazwa}",
+      description=linie[:4000],
+      color=discord.Color.from_str(kolor),
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.add_field(name="Wykonał", value=wywolujacy.mention, inline=True)
+  embed.add_field(name="Akcja", value=f"`{komenda}`", inline=True)
+  embed.set_thumbnail(url=wywolujacy.display_avatar.url)
+  embed.set_footer(text="Los Santos Customs  •  Rejestr zdarzeń")
+  try:
+    await ch.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+  except discord.HTTPException as e:
+    print(f"Błąd wysyłania logu: {e}")
 
 
 async def nadaj_plusy_pracownikowi(
@@ -1506,14 +1535,17 @@ async def znajdz_ticket_pracownika(
   return None
 
 
+BLOKADY_JOB: set[int] = set()
+
+
 class NadajJobOdznakaModal(
     discord.ui.Modal, title="Nadanie JOB i Odznaki — LSC"
 ):
   numer_odznaki = discord.ui.TextInput(
-      label="Przydziel Numer Odznaki Od [149] do [200]",
+      label="Numer odznaki od 149 do 200",
       placeholder="np. 150",
       required=True,
-      max_length=20,
+      max_length=5,
   )
 
   def __init__(self, panel_message: discord.Message | None = None):
@@ -1521,145 +1553,95 @@ class NadajJobOdznakaModal(
     self.panel_message = panel_message
 
   async def on_submit(self, interaction: discord.Interaction):
-    if not czy_zarzad(interaction.user):
-      await interaction.response.send_message(
-          "❌ Tylko **Zarząd LSC** może użyć przycisku **Nadaj job**.",
+    kanal = interaction.channel
+    if not czy_zarzad(interaction.user) or not interaction.guild or not kanal:
+      await interaction.response.send_message("❌ Brak uprawnień.", ephemeral=True)
+      return
+    # Odpowiadamy od razu: Discord daje tylko 3 sekundy
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    if kanal.id in BLOKADY_JOB:
+      await interaction.followup.send("⏳ Job jest już nadawany.", ephemeral=True)
+      return
+    BLOKADY_JOB.add(kanal.id)
+    try:
+      await interaction.followup.send(await self._nadaj(interaction), ephemeral=True)
+    except Exception as e:
+      print(f"Błąd nadaj job: {e!r}")
+      await interaction.followup.send(
+          "❌ Coś poszło nie tak. Sprawdź role i listę odznak przed ponowną próbą.",
           ephemeral=True,
       )
-      return
-    if (
-        not interaction.guild
-        or not isinstance(
-            interaction.channel, (discord.TextChannel, discord.Thread)
-        )
-        or not isinstance(interaction.user, discord.Member)
-    ):
-      await interaction.response.send_message(
-          "❌ Ta akcja działa tylko na kanale lub wątku ticketu.",
-          ephemeral=True,
-      )
-      return
+    finally:
+      BLOKADY_JOB.discard(kanal.id)
 
+  async def _nadaj(self, interaction: discord.Interaction) -> str:
     odznaka = self.numer_odznaki.value.strip().strip("[]")
-    if not odznaka:
-      await interaction.response.send_message(
-          "❌ Podaj poprawny **numer odznaki**.",
-          ephemeral=True,
-      )
-      return
+    if not odznaka.isdigit() or not 149 <= int(odznaka) <= 200:
+      return "❌ Numer musi być z zakresu **149–200**."
+    stan = await wczytaj_stan_odznak_async()
+    if _znajdz_wpis_po_numerze(stan["wpisy"], odznaka)[0]:
+      return f"⚠️ Odznaka `{odznaka}` jest już zajęta."
 
-    msg_ref = self.panel_message or interaction.message
-    target = await znajdz_autora_ticketu(interaction.channel, msg_ref)
-    osoba_wpis = _wyciagnij_ic_z_ticketu(interaction.channel, msg_ref, target)
-    osoba_czysta = czysta_wartosc_kodu(osoba_wpis)
+    msg = self.panel_message or interaction.message
+    target = await znajdz_autora_ticketu(interaction.channel, msg)
+    if not target:
+      return "❌ Nie znaleziono pracownika na tym tickecie."
+    osoba = _wyciagnij_ic_z_ticketu(interaction.channel, msg, target)
+    uwagi = []
+    role = [r for rid in ROLE_JOB_RAPORT if (r := interaction.guild.get_role(rid))]
+    try:
+      await target.add_roles(*role, reason=f"Nadanie JOB (odznaka {odznaka})")
+    except discord.Forbidden:
+      uwagi.append("brak uprawnień do ról")
+    try:
+      await target.edit(nick=zbuduj_nick_pracownika(odznaka, osoba))
+    except discord.Forbidden:
+      uwagi.append("brak uprawnień do zmiany nicku")
 
-    nadane_role: list[str] = []
-    bledy_rol: list[str] = []
-
-    if target:
-      role_do_nadania: list[discord.Role] = []
-      for rid in ROLE_JOB_RAPORT:
-        rola = interaction.guild.get_role(rid)
-        if rola:
-          if rola not in target.roles:
-            role_do_nadania.append(rola)
-          nadane_role.append(rola.mention)
-        else:
-          bledy_rol.append(f"`{rid}` (brak roli)")
-      if role_do_nadania:
-        try:
-          await target.add_roles(
-              *role_do_nadania,
-              reason=(
-                  f"Nadanie JOB (odznaka {odznaka}) przez"
-                  f" {interaction.user.display_name}"
-              ),
-          )
-        except discord.Forbidden:
-          bledy_rol.append("Brak uprawnień bota do nadania ról")
-
-      nowy_nick = zbuduj_nick_pracownika(odznaka, osoba_wpis)
-      try:
-        await target.edit(
-            nick=nowy_nick,
-            reason=f"Nadanie JOB (odznaka [{odznaka}])",
-        )
-      except discord.Forbidden:
-        pass
-    else:
-      bledy_rol.append("Nie znaleziono pracownika na tym tickecie")
-
-    pracownik_linia = (
-        f"{target.mention} · **{osoba_czysta}**"
-        if target
-        else f"**{osoba_czysta}**"
-    )
-    opis_job = (
-        f"# 🪪 Odznaka [{odznaka}]\n"
-        f"👤 · **Pracownik:** {pracownik_linia}\n"
-        f"{LINIA_SZEROKA}\n"
-        f"👑 · **Nadał Job:** {interaction.user.mention}"
-    )
-    embed_nowa_odznaka = discord.Embed(
-        title="🔧 LSC 🔧 | OsloRP × PRZYDZIAŁ JOB",
-        description=opis_job,
-        color=KOLOR_LSC_ZIELONY,
-        timestamp=datetime.now(timezone.utc),
-    )
-    embed_nowa_odznaka.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × Odznaki")
-    wymus_max_szerokosc_embeda(embed_nowa_odznaka)
-
-    await interaction.channel.send(
-        embed=embed_nowa_odznaka,
-        allowed_mentions=discord.AllowedMentions(
-            users=True, roles=False, everyone=False
-        ),
-    )
-
-    _, msg_odznaka, _ = await dodaj_odznake_do_listy(
+    _, komunikat, _ = await dodaj_odznake_do_listy(
         guild=interaction.guild,
         zarzadzajacy=interaction.user,
         numer_czysty=odznaka,
-        osoba_czysty=osoba_wpis,
+        osoba_czysty=osoba,
         zrodlo_komendy="nadaj_job -> nadajodznake",
         wskazany_czlonek=target,
-        wyslij_potwierdzenie_w_grze=False,
     )
 
-    nowa_nazwa_ticketu = zbuduj_nazwe_ticketu_odznaki(odznaka, osoba_wpis)
-    info_nazwa = ""
+    embed = discord.Embed(
+        title=f"🎉  WITAMY W EKIPIE  •  ODZNAKA [{odznaka}]",
+        description=(
+            f"{target.mention}, od teraz jesteś częścią **Los Santos Customs**!\n"
+            f"{LINIA_SZEROKA}\n"
+            "### 📋  Wzór raportu służby\n"
+            "```text\nData:\nGodzina rozpoczęcia służby:\n"
+            "Godzina zakończenia służby:\nSuma:\nSuma tygodniowa:\n```\n"
+            "### ⚡  Wymiana na rolę TAZER\n"
+            "Wpisz **`!tazer`**, aby wymienić **2 plusy** na rolę **TAZER**.\n"
+            "🔒 Dostępne **od rangi Mechanik** w górę."
+        ),
+        color=KOLOR_LSC_ZIELONY,
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed.add_field(name="👤  Pracownik", value=czysta_wartosc_kodu(osoba), inline=True)
+    embed.add_field(name="👑  Nadał", value=interaction.user.mention, inline=True)
+    embed.set_footer(text="© 2026 Los Santos Customs  •  Przydział JOB")
+    await interaction.channel.send(
+        content=target.mention,
+        embed=embed,
+        allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
+    )
     try:
-      await interaction.channel.edit(name=nowa_nazwa_ticketu)
-      info_nazwa = f"✏️ Zmieniono nazwę ticketu na **`{nowa_nazwa_ticketu}`**."
-    except discord.Forbidden:
-      info_nazwa = (
-          f"⚠️ Nie udało się zmienić nazwy na `{nowa_nazwa_ticketu}`"
-          " (brak uprawnień)."
-      )
-    except Exception as e:
-      info_nazwa = f"⚠️ Błąd zmiany nazwy ticketu: `{e}`"
-
+      await interaction.channel.edit(name=zbuduj_nazwe_ticketu_odznaki(odznaka, osoba))
+    except discord.HTTPException:
+      uwagi.append("nie zmieniono nazwy ticketu")
     await wyslij_log_komendy(
         interaction.guild,
         interaction.user,
         "nadaj_job",
-        (
-            f"Odznaka: `[{odznaka}]` | Osoba (z ticketu): `{osoba_wpis}` |"
-            f" Ticket: `{nowa_nazwa_ticketu}` | Role:"
-            f" `{', '.join(str(r) for r in ROLE_JOB_RAPORT)}`"
-        ),
+        f"Pracownik: {target.mention} | Odznaka: `[{odznaka}]`",
     )
-
-    podsumowanie_rol = (
-        ", ".join(nadane_role) if nadane_role else "brak nadanych ról"
-    )
-    info_blad = f"\n⚠️ Uwaga: {'; '.join(bledy_rol)}" if bledy_rol else ""
-    await interaction.response.send_message(
-        f"✅ Wysłano embed dla **`{osoba_czysta}`** (**`[{odznaka}]`**)"
-        f" oraz przetworzono role JOB ({podsumowanie_rol}).\n"
-        f"{msg_odznaka}\n{info_nazwa}{info_blad}",
-        ephemeral=True,
-    )
+    dopisek = f"\n⚠️ {', '.join(uwagi)}" if uwagi else ""
+    return f"✅ Job nadany.\n{komunikat}{dopisek}"
 
 
 class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
@@ -1690,6 +1672,7 @@ class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
       return
 
     await interaction.channel.edit(name=czysta)
+    asyncio.create_task(log_ticketu(interaction.guild, interaction.user, interaction.channel, "Zmieniono nazwę"))
     await interaction.response.send_message(
         f"✅ Zmieniono nazwę ticketu na **`{czysta}`**.", ephemeral=True
     )
@@ -1737,6 +1720,7 @@ class DodajOsobeTicketModal(discord.ui.Modal, title="Dodaj osobę do ticketu"):
           read_message_history=True,
           attach_files=True,
       )
+    asyncio.create_task(log_ticketu(interaction.guild, interaction.user, interaction.channel, "Dodano osobę"))
     await interaction.response.send_message(
         f"✅ Dodano {target.mention} do ticketu.", ephemeral=True
     )
@@ -1778,6 +1762,7 @@ class UsunOsobeTicketModal(discord.ui.Modal, title="Usuń osobę z ticketu"):
       await interaction.channel.remove_user(target)
     else:
       await interaction.channel.set_permissions(target, overwrite=None)
+    asyncio.create_task(log_ticketu(interaction.guild, interaction.user, interaction.channel, "Usunięto osobę"))
     await interaction.response.send_message(
         f"🔒 Usunięto {target.mention} z ticketu.", ephemeral=True
     )
@@ -1869,7 +1854,7 @@ async def uruchom_odliczanie_zamkniecia(
           "close",
           f"Zamknięto i usunięto ticket `#{channel.name}`",
       )
-      await channel.delete(
+      await usun_ticket(channel, zarzadzajacy, 
           reason=f"Ticket zamknięty przez {zarzadzajacy.display_name}"
       )
     except asyncio.CancelledError:
@@ -2259,8 +2244,7 @@ def zbuduj_opis_powitalny(guild: discord.Guild, imie_ic: str) -> str:
       + "## Bez prawa jazdy kategorii B ani rusz… a już na pewno nie do pracy\n"
       + linia
       + f"{lsc} PO ODBIÓR JOBA ZAPRASZAMY IC DO KOGOŚ Z ZARZĄDU MASZ NA TO"
-      f" 24H! {lsc}\n\n"
-      "🏷️ Wpisz **`!odznaka`**, aby wyświetlić więcej informacji."
+      f" 24H! {lsc}"
   )
 
 
@@ -2289,14 +2273,15 @@ async def utworz_ticket_lsc(
   else:
     prefiks, nazwa, ikona, kolor = KATEGORIE_SPRAW[kategoria_key]
     embed = discord.Embed(
-        title=f"{ikona} LSC | {nazwa.upper()}",
+        title=f"{ikona}  {nazwa.upper()}",
         description=(
-            f"Witaj {interaction.user.mention}!\n\n"
+            f"Witaj {interaction.user.mention}! Twoje zgłoszenie zostało"
+            " przyjęte.\n"
+            f"{LINIA_SZEROKA}\n"
             "### 📝  Skopiuj, uzupełnij i wyślij\n"
             f"```text\n{WZORY_TICKETOW[kategoria_key]}\n```\n"
             "### 💡  Jak wypełnić\n"
-            + "\n\n".join(f"▫️ {w}" for w in WSKAZOWKI_TICKETOW[kategoria_key])
-            + "\n\n### ⏳  Oczekuj na odpowiedź Zarządu"
+            + "\n".join(f"▫️ {w}" for w in WSKAZOWKI_TICKETOW[kategoria_key])
         ),
         color=discord.Color.from_str(kolor),
     )
@@ -2342,8 +2327,20 @@ async def utworz_ticket_lsc(
     )
     return
 
+  ikona_serwera = guild.icon.url if guild.icon else None
+  embed.set_author(name="LOS SANTOS CUSTOMS  •  Centrum Obsługi", icon_url=ikona_serwera)
+  if ikona_serwera:
+    embed.set_thumbnail(url=ikona_serwera)
+  if kategoria_key != "raport":
+    embed.add_field(name="👤  Zgłaszający", value=interaction.user.mention, inline=True)
+    embed.add_field(name="🟡  Status", value="Oczekuje na Zarząd", inline=True)
+    embed.add_field(
+        name="🕒  Otwarto",
+        value=f"<t:{int(datetime.now(timezone.utc).timestamp())}:R>",
+        inline=True,
+    )
+  embed.timestamp = datetime.now(timezone.utc)
   embed.set_footer(text=stopka)
-  wymus_max_szerokosc_embeda(embed)
   # Zarząd pingowany przy raporcie i kontakcie; skarga i odwołanie bez pingu
   pinguj = kategoria_key in ("raport", "kontakt_zarzad")
   tresc = (
@@ -2359,6 +2356,7 @@ async def utworz_ticket_lsc(
           roles=pinguj, users=True, everyone=False
       ),
   )
+  await log_ticketu(guild, interaction.user, kanal, "Ticket otwarty")
   await interaction.followup.send(
       f"✅ Utworzono ticket: {kanal.mention}", ephemeral=True
   )
@@ -4489,7 +4487,7 @@ async def zwolnienie_cmd(
     async def _usun_po_chwili():
       await asyncio.sleep(2)
       try:
-        await kan_ref.delete(
+        await usun_ticket(kan_ref, interaction.user, 
             reason=(
                 f"Zwolnienie {autor_nazwa} przez"
                 f" {interaction.user.display_name}"
@@ -4672,7 +4670,7 @@ async def podsumowanie_cmd(
 
       if ticket_lot:
         try:
-          await ticket_lot.delete(
+          await usun_ticket(ticket_lot, interaction.user, 
               reason=f"Lota ({nazwa_lot}) — podsumowanie"
           )
           await asyncio.sleep(0.35)
@@ -6110,33 +6108,6 @@ def czy_od_mechanika(member: discord.Member) -> bool:
   return any(s["role_id"] in role_ids for s in dozwolone)
 
 
-@bot.command(name="odznaka")
-async def odznaka_prefix_cmd(ctx: commands.Context):
-  if not ctx.guild:
-    return
-  embed = discord.Embed(
-      title="🔧 LSC 🔧 | OsloRP × INFORMACJE PRACOWNIKA",
-      description=(
-          f"Cześć {ctx.author.mention}! Oto przydatne informacje:\n\n"
-          "📋 **Wzór raportu służby:**\n"
-          "```text\n"
-          "Data:\n"
-          "Godzina rozpoczęcia służby:\n"
-          "Godzina zakończenia służby:\n"
-          "Suma:\n"
-          "Suma tygodniowa:\n"
-          "```\n"
-          "⚡ **Wymiana na rolę TAZER:**\n"
-          "Wpisz **`!tazer`**, aby wymienić **2 plusy** na rolę **TAZER**.\n"
-          "🔒 Dostępne **od rangi Mechanik** w górę. Po wymianie bot pinguje Zarząd."
-      ),
-      color=KOLOR_LSC_NIEBIESKI,
-  )
-  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Ticketów")
-  wymus_max_szerokosc_embeda(embed)
-  await ctx.send(embed=embed)
-
-
 @bot.command(name="tazer")
 async def tazer_prefix_cmd(ctx: commands.Context):
   if not ctx.guild or not isinstance(ctx.author, discord.Member):
@@ -6619,7 +6590,8 @@ class DostawaView(discord.ui.View):
         interaction.guild,
         interaction.user,
         "dostawa",
-        f"Firma: {self.firma} | Kanał: <#{interaction.channel_id}>",
+        f"Firma: {self.firma} | Kanał: <#{interaction.channel_id}>"
+        + "".join(f" | {f.name}: {f.value}" for f in embed.fields[:2]),
     )
 
   @discord.ui.button(label="Anuluj", style=discord.ButtonStyle.secondary)
@@ -6647,6 +6619,288 @@ async def dostawa_cmd(interaction: discord.Interaction):
   await interaction.response.send_message(
       embed=embed, view=DostawaView(), ephemeral=True
   )
+
+
+# ==============================================================================
+# TRANSKRYPTY I LOGI TICKETÓW
+# ==============================================================================
+import base64
+import html
+import io
+import secrets
+from zoneinfo import ZoneInfo
+
+KANAL_TRANSKRYPTY_ID = 1587637347057541210
+try:
+  STREFA = ZoneInfo("Europe/Warsaw")
+except Exception:
+  STREFA = timezone.utc
+ADRES_STRONY = (os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
+
+
+async def log_ticketu(guild, kto, kanal, akcja: str):
+  if not guild:
+    return
+  ch = guild.get_channel(KANALY_LOGOW["tickety"][0])
+  if not isinstance(ch, discord.TextChannel):
+    return
+  embed = discord.Embed(
+      title=f"🎫  {akcja.upper()}",
+      color=discord.Color.from_str("#2ECC71"),
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.add_field(name="Ticket", value=f"`#{kanal.name}`", inline=True)
+  embed.add_field(name="Wykonał", value=kto.mention, inline=True)
+  embed.add_field(name="Kanał", value=kanal.mention, inline=True)
+  try:
+    await ch.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+  except discord.HTTPException as e:
+    print(f"Błąd logu ticketu: {e}")
+
+
+@bot.listen("on_interaction")
+async def log_przejecia(interaction: discord.Interaction):
+  custom_id = (interaction.data or {}).get("custom_id", "")
+  if custom_id in ("lsc_tt_claim", "lsc_tt_raport_claim") and czy_zarzad(
+      interaction.user
+  ):
+    await log_ticketu(
+        interaction.guild, interaction.user, interaction.channel, "Ticket przejęty"
+    )
+
+
+def _tekst_html(guild: discord.Guild, tekst: str) -> str:
+  def osoba(m):
+    u = guild.get_member(int(m.group(1)))
+    return f"@{u.display_name}" if u else "@użytkownik"
+
+  def rola(m):
+    r = guild.get_role(int(m.group(1)))
+    return f"@{r.name}" if r else "@rola"
+
+  def kanal(m):
+    k = guild.get_channel(int(m.group(1)))
+    return f"#{k.name}" if k else "#kanał"
+
+  tekst = re.sub(r"<@!?(\d+)>", osoba, tekst or "")
+  tekst = re.sub(r"<@&(\d+)>", rola, tekst)
+  tekst = re.sub(r"<#(\d+)>", kanal, tekst)
+  # Najpierw escape: treść od użytkowników nie może stać się kodem strony
+  t = html.escape(tekst.replace("\u2800", ""))
+  t = re.sub(r"```(?:\w+\n)?(.*?)```", r"<pre>\1</pre>", t, flags=re.S)
+  t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
+  t = re.sub(r"(?m)^#{1,3} (.+)$", r"<b>\1</b>", t)
+  return t.replace("\n", "<br>")
+
+
+STYL_TRANSKRYPTU = """
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#0f1012;color:#dbdee1;font:15px/1.55 system-ui,'Segoe UI',sans-serif}
+.wrap{max-width:900px;margin:auto;padding:24px 16px}
+header{background:linear-gradient(135deg,#c0392b,#5c1a14);border-radius:16px;padding:28px;color:#fff}
+header h1{margin:4px 0 0;font-size:26px}header small{letter-spacing:.14em;opacity:.8}
+.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:16px 0}
+.info div{background:#1a1b1e;border:1px solid #2a2b30;border-radius:12px;padding:12px}
+.info span{display:block;font-size:11px;text-transform:uppercase;color:#8b8f97}
+main{background:#1a1b1e;border:1px solid #2a2b30;border-radius:16px;padding:8px 16px}
+.msg{display:flex;gap:12px;padding:12px 0;border-bottom:1px solid #26272b;overflow-wrap:anywhere}
+.msg:last-child{border:0}.av{width:40px;height:40px;border-radius:50%;flex:none}
+.body{flex:1;min-width:0}.who{font-weight:600;color:#fff}.time{font-size:12px;color:#8b8f97;margin-left:8px}
+.bot{background:#5865f2;border-radius:4px;font-size:10px;padding:1px 5px;margin-left:6px}
+.emb{border-left:4px solid;background:#232428;border-radius:8px;padding:10px 14px;margin-top:6px}
+pre{white-space:pre-wrap;background:#111214;border-radius:8px;padding:10px}
+img.att{display:block;max-width:100%;border-radius:10px;margin-top:8px}
+.file{display:inline-block;background:#232428;border-radius:8px;padding:8px 12px;margin-top:6px}
+footer{text-align:center;color:#8b8f97;font-size:12px;padding:20px}
+"""
+
+
+async def zbuduj_transkrypt(kanal, info: list[tuple[str, str]]) -> tuple[str, list]:
+  guild = kanal.guild
+  wiadomosci = [m async for m in kanal.history(limit=2000, oldest_first=True)]
+  wolne = 5 * 1024 * 1024  # limit zdjęć zapisanych w środku pliku
+  bloki = []
+  for m in wiadomosci:
+    czesci = [_tekst_html(guild, m.content)]
+    for e in m.embeds:
+      kolor = f"#{e.color.value:06x}" if e.color else "#4e5058"
+      srodek = f"<b>{html.escape(e.title or '')}</b><br>" if e.title else ""
+      srodek += _tekst_html(guild, e.description or "")
+      for f in e.fields:
+        srodek += (
+            f"<p><b>{html.escape(f.name or '')}</b><br>"
+            f"{_tekst_html(guild, f.value or '')}</p>"
+        )
+      czesci.append(f'<div class="emb" style="border-color:{kolor}">{srodek}</div>')
+    for a in m.attachments:
+      nazwa = html.escape(a.filename)
+      typ = (a.content_type or "").split(";")[0]
+      if typ in ("image/png", "image/jpeg", "image/gif", "image/webp") and a.size <= wolne:
+        try:
+          dane = base64.b64encode(await a.read()).decode()
+          wolne -= a.size
+          czesci.append(f'<img class="att" alt="{nazwa}" src="data:{typ};base64,{dane}">')
+          continue
+        except discord.HTTPException:
+          pass
+      czesci.append(f'<div class="file">📎 {nazwa} (pliku nie zapisano w archiwum)</div>')
+    autor = m.author
+    znacznik = '<span class="bot">BOT</span>' if autor.bot else ""
+    bloki.append(
+        f'<div class="msg"><img class="av" alt="" src="{html.escape(autor.display_avatar.url)}">'
+        f'<div class="body"><span class="who">{html.escape(autor.display_name)}</span>{znacznik}'
+        f'<span class="time">{m.created_at.astimezone(STREFA).strftime("%d.%m.%Y %H:%M")}</span>'
+        f'<div>{"".join(czesci)}</div></div></div>'
+    )
+  info = info + [("Liczba wiadomości", str(len(wiadomosci)))]
+  kafle = "".join(
+      f"<div><span>{html.escape(k)}</span>{html.escape(v)}</div>" for k, v in info
+  )
+  strona = (
+      '<!doctype html><html lang="pl"><head><meta charset="utf-8">'
+      '<meta name="viewport" content="width=device-width,initial-scale=1">'
+      f"<title>Transkrypt #{html.escape(kanal.name)}</title><style>{STYL_TRANSKRYPTU}</style></head>"
+      '<body><div class="wrap"><header><small>LOS SANTOS CUSTOMS • OSLORP</small>'
+      f"<h1>Transkrypt #{html.escape(kanal.name)}</h1></header>"
+      f'<section class="info">{kafle}</section><main>{"".join(bloki)}</main>'
+      "<footer>Dokument wygenerowany automatycznie • Centrum Obsługi LSC</footer>"
+      "</div></body></html>"
+  )
+  return strona, wiadomosci
+
+
+def _zapisz_transkrypt_sync(token: str, strona: str) -> bool:
+  if not (SUPABASE_URL and SUPABASE_KEY and ADRES_STRONY):
+    return False
+  dane = [{
+      "id": f"t-{token}",
+      "state": {"html": strona},
+      "updated_at": datetime.now(timezone.utc).isoformat(),
+  }]
+  req = urllib.request.Request(
+      f"{SUPABASE_URL}/rest/v1/{SUPABASE_TABLE}",
+      data=json.dumps(dane).encode("utf-8"),
+      headers={
+          "apikey": SUPABASE_KEY,
+          "Authorization": f"Bearer {SUPABASE_KEY}",
+          "Content-Type": "application/json",
+          "Prefer": "return=minimal",
+      },
+      method="POST",
+  )
+  try:
+    with urllib.request.urlopen(req, timeout=20):
+      return True
+  except Exception as e:
+    print(f"Błąd zapisu transkryptu: {e}")
+    return False
+
+
+@app.route("/transkrypt/<token>")
+def pokaz_transkrypt(token: str):
+  if not re.fullmatch(r"[A-Za-z0-9_-]{20,64}", token):
+    return "Nie znaleziono", 404
+  zapytanie = urllib.parse.urlencode({"id": f"eq.t-{token}", "select": "state"})
+  req = urllib.request.Request(
+      f"{SUPABASE_URL}/rest/v1/{SUPABASE_TABLE}?{zapytanie}",
+      headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"},
+  )
+  try:
+    with urllib.request.urlopen(req, timeout=15) as resp:
+      strona = json.loads(resp.read())[0]["state"]["html"]
+  except Exception:
+    return "Nie znaleziono transkryptu", 404
+  return strona, 200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data: https://cdn.discordapp.com",
+      "X-Robots-Tag": "noindex",
+  }
+
+
+async def usun_ticket(kanal, kto, *, reason: str) -> bool:
+  """Zapisuje transkrypt i dopiero potem usuwa kanał."""
+  temat = getattr(kanal, "topic", None) or ""
+  if not temat.startswith("Ticket "):
+    # Starsze kanały pracowników też archiwizujemy, tylko bez DM do autora
+    autor = await znajdz_autora_ticketu(kanal, None)
+  else:
+    autor = kanal.guild.get_member(_wyciagnij_id_z_tekstu(temat) or 0)
+  guild = kanal.guild
+  logi = guild.get_channel(KANAL_TRANSKRYPTY_ID)
+  teraz = datetime.now(STREFA)
+  kategoria = temat.split("|")[0].replace("Ticket ", "").strip().title() or "Ticket"
+  info = [
+      ("Kategoria", kategoria),
+      ("Otworzył", autor.display_name if autor else "brak danych"),
+      ("Otwarto", kanal.created_at.astimezone(STREFA).strftime("%d.%m.%Y %H:%M")),
+      ("Zamknięto", teraz.strftime("%d.%m.%Y %H:%M")),
+      ("Zamknął", kto.display_name),
+  ]
+  try:
+    if not isinstance(logi, discord.TextChannel):
+      raise RuntimeError("brak kanału transkryptów")
+    strona, _ = await zbuduj_transkrypt(kanal, info)
+    token = secrets.token_urlsafe(24)
+    link = None
+    if await asyncio.to_thread(_zapisz_transkrypt_sync, token, strona):
+      link = f"{ADRES_STRONY}/transkrypt/{token}"
+
+    def plik():
+      return discord.File(io.BytesIO(strona.encode("utf-8")), filename=f"transkrypt-{kanal.name}.html")
+
+    def widok():
+      v = discord.ui.View(timeout=None)
+      if link:
+        v.add_item(discord.ui.Button(label="Otwórz transkrypt", url=link, emoji="📄"))
+      return v
+
+    embed = discord.Embed(
+        title="🔒  TICKET ZAMKNIĘTY",
+        description=f"Archiwum kanału `#{kanal.name}`",
+        color=discord.Color.from_str("#C0392B"),
+        timestamp=datetime.now(timezone.utc),
+    )
+    for k, v in info:
+      embed.add_field(name=k, value=v, inline=True)
+    embed.set_footer(text="Los Santos Customs  •  Archiwum")
+    await logi.send(embed=embed, file=plik(), view=widok())
+  except Exception as e:
+    print(f"Błąd archiwizacji {kanal.name}: {e!r}")
+    try:
+      await kanal.send("⚠️ Nie udało się zapisać transkryptu, więc **kanał nie został usunięty**.")
+    except discord.HTTPException:
+      pass
+    return False
+
+  if autor and not autor.bot and temat.startswith("Ticket "):
+    dm = discord.Embed(
+        title="📁  Twoje zgłoszenie zostało zarchiwizowane",
+        description=(
+            f"Dzień dobry, **{autor.display_name}**.\n\n"
+            "Dziękujemy za kontakt z Zarządem **Los Santos Customs**. Zgłoszenie"
+            " zostało zamknięte, a poniżej znajdziesz jego podsumowanie oraz"
+            " pełny zapis rozmowy."
+        ),
+        color=discord.Color.from_str("#C0392B"),
+        timestamp=datetime.now(timezone.utc),
+    )
+    for k, v in info:
+      dm.add_field(name=k, value=v, inline=True)
+    dm.add_field(name="Ticket", value=f"`#{kanal.name}`", inline=True)
+    ikona = guild.icon.url if guild.icon else None
+    dm.set_author(name="LOS SANTOS CUSTOMS  •  OsloRP", icon_url=ikona)
+    if ikona:
+      dm.set_thumbnail(url=ikona)
+    dm.set_footer(text="Centrum Obsługi LSC  •  Automatyczne archiwum")
+    try:
+      if link:
+        await autor.send(embed=dm, view=widok())
+      else:
+        await autor.send(embed=dm, file=plik())
+    except discord.HTTPException:
+      pass  # wyłączone wiadomości prywatne
+  await kanal.delete(reason=reason)
+  return True
 
 
 if __name__ == "__main__":
