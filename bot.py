@@ -2198,7 +2198,12 @@ async def utworz_ticket_lsc(
   if kategoria_key == "raport":
     prefiks = "raport"
     embed = discord.Embed(
-        description=zbuduj_opis_powitalny(guild, imie_nazwisko_ic or ""),
+        description=(
+            "## 📸  WYMAGANE: WYŚLIJ SCREEN\n"
+            "### Wyślij tutaj zrzut ekranu **ZAAKCEPTOWANEGO PODANIA**!\n"
+            "> ⚠️ Bez screena nie otrzymasz JOBA.\n\n"
+            + zbuduj_opis_powitalny(guild, imie_nazwisko_ic or "")
+        ),
         color=KOLOR_LSC_CZERWONY,
     )
     widok: discord.ui.View = PanelRaportuTicketuView()
@@ -2264,6 +2269,13 @@ async def utworz_ticket_lsc(
   embed.set_author(name="LOS SANTOS CUSTOMS  •  Centrum Obsługi", icon_url=ikona_serwera)
   if ikona_serwera:
     embed.set_thumbnail(url=ikona_serwera)
+  if kategoria_key == "raport" and imie_nazwisko_ic:
+    embed.add_field(
+        name="👤  Imię i nazwisko IC",
+        value=f"```{imie_nazwisko_ic.replace('`', '')}```",
+        inline=False,
+    )
+    embed.add_field(name="🙋  Ticket otworzył", value=interaction.user.mention, inline=True)
   embed.add_field(name="🟡  Status", value="Oczekuje na Zarząd", inline=True)
   if kategoria_key != "raport":
     embed.add_field(name="👤  Zgłaszający", value=interaction.user.mention, inline=True)
@@ -2281,6 +2293,8 @@ async def utworz_ticket_lsc(
       if pinguj
       else f"{interaction.user.mention} ⏳ Oczekuj na odpowiedź Zarządu."
   )
+  if kategoria_key == "raport":
+    tresc += "\n📸 **Wyślij tutaj screen zaakceptowanego podania!**"
   await kanal.send(
       content=tresc,
       embed=embed,
