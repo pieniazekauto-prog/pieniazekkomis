@@ -1608,21 +1608,22 @@ class NadajJobOdznakaModal(
     )
 
     embed = discord.Embed(
-        title=f"🎉  WITAMY W EKIPIE  •  ODZNAKA [{odznaka}]",
         description=(
-            f"{target.mention}, od teraz jesteś częścią **Los Santos Customs**!\n"
+            f"# 🪪 ODZNAKA [{odznaka}]\n"
+            f"## {czysta_wartosc_kodu(osoba)}\n"
             f"{LINIA_SZEROKA}\n"
-            "### 📋  Wzór raportu służby\n"
+            "### 📍  Zapraszamy teraz po odbiór JOBA IC\n"
+            f"{target.mention}, zgłoś się **w grze** do kogoś z Zarządu LSC.\n"
+            f"{LINIA_SZEROKA}\n"
+            "**📋 Wzór raportu służby**\n"
             "```text\nData:\nGodzina rozpoczęcia służby:\n"
             "Godzina zakończenia służby:\nSuma:\nSuma tygodniowa:\n```\n"
-            "### ⚡  Wymiana na rolę TAZER\n"
-            "Wpisz **`!tazer`**, aby wymienić **2 plusy** na rolę **TAZER**.\n"
-            "🔒 Dostępne **od rangi Mechanik** w górę."
+            "⚡ Wpisz **`!tazer`**, aby wymienić **2 plusy** na **TAZER**"
+            " (od rangi **Mechanik**)."
         ),
         color=KOLOR_LSC_ZIELONY,
         timestamp=datetime.now(timezone.utc),
     )
-    embed.add_field(name="👤  Pracownik", value=czysta_wartosc_kodu(osoba), inline=True)
     embed.add_field(name="👑  Nadał", value=interaction.user.mention, inline=True)
     embed.set_footer(text="© 2026 Los Santos Customs  •  Przydział JOB")
     await interaction.channel.send(
@@ -1992,41 +1993,7 @@ class PanelRaportuTicketuView(discord.ui.View):
   async def claim_raport(
       self, interaction: discord.Interaction, button: discord.ui.Button
   ):
-    if not czy_zarzad(interaction.user):
-      await interaction.response.send_message(
-          "❌ Tylko **Zarząd LSC** może przejąć ticket.", ephemeral=True
-      )
-      return
-
-    button.disabled = True
-    button.label = f"Przejęty: {interaction.user.display_name[:20]}"
-    button.style = discord.ButtonStyle.success
-
-    if interaction.message and interaction.message.embeds:
-      embed = interaction.message.embeds[0].copy()
-      embed.color = KOLOR_LSC_ZIELONY
-      autor_id = _wyciagnij_id_z_tekstu(
-          embed.footer.text if embed.footer else None
-      )
-      dopisek_autor = f" | Autor ID: {autor_id}" if autor_id else ""
-      embed.set_footer(
-          text=(
-              "OSLORP • LSC • Przejął:"
-              f" {interaction.user.display_name}{dopisek_autor}"
-          )
-      )
-      wymus_max_szerokosc_embeda(embed)
-      await interaction.message.edit(embed=embed, view=self)
-    elif interaction.message:
-      await interaction.message.edit(view=self)
-
-    await interaction.response.send_message(
-        content=f"## Ticket Przejęty Przez {interaction.user.mention} ✅",
-        ephemeral=False,
-        allowed_mentions=discord.AllowedMentions(
-            users=True, roles=False, everyone=False
-        ),
-    )
+    await przejmij_ticket(self, interaction, button)
 
   @discord.ui.button(
       label="Nadaj job",
@@ -2072,41 +2039,7 @@ class PanelAkcjiTicketuView(discord.ui.View):
   async def claim(
       self, interaction: discord.Interaction, button: discord.ui.Button
   ):
-    if not czy_zarzad(interaction.user):
-      await interaction.response.send_message(
-          "❌ Tylko **Zarząd LSC** może przejąć ticket.", ephemeral=True
-      )
-      return
-
-    button.disabled = True
-    button.label = f"Przejęty: {interaction.user.display_name[:20]}"
-    button.style = discord.ButtonStyle.success
-
-    if interaction.message and interaction.message.embeds:
-      embed = interaction.message.embeds[0].copy()
-      embed.color = KOLOR_LSC_ZIELONY
-      autor_id = _wyciagnij_id_z_tekstu(
-          embed.footer.text if embed.footer else None
-      )
-      dopisek_autor = f" | Autor ID: {autor_id}" if autor_id else ""
-      embed.set_footer(
-          text=(
-              "OSLORP • LSC • Przejął:"
-              f" {interaction.user.display_name}{dopisek_autor}"
-          )
-      )
-      wymus_max_szerokosc_embeda(embed)
-      await interaction.message.edit(embed=embed, view=self)
-    elif interaction.message:
-      await interaction.message.edit(view=self)
-
-    await interaction.response.send_message(
-        content=f"## Ticket Przejęty Przez {interaction.user.mention} ✅",
-        ephemeral=False,
-        allowed_mentions=discord.AllowedMentions(
-            users=True, roles=False, everyone=False
-        ),
-    )
+    await przejmij_ticket(self, interaction, button)
 
   @discord.ui.button(
       label="Dodaj",
@@ -2331,9 +2264,9 @@ async def utworz_ticket_lsc(
   embed.set_author(name="LOS SANTOS CUSTOMS  •  Centrum Obsługi", icon_url=ikona_serwera)
   if ikona_serwera:
     embed.set_thumbnail(url=ikona_serwera)
+  embed.add_field(name="🟡  Status", value="Oczekuje na Zarząd", inline=True)
   if kategoria_key != "raport":
     embed.add_field(name="👤  Zgłaszający", value=interaction.user.mention, inline=True)
-    embed.add_field(name="🟡  Status", value="Oczekuje na Zarząd", inline=True)
     embed.add_field(
         name="🕒  Otwarto",
         value=f"<t:{int(datetime.now(timezone.utc).timestamp())}:R>",
@@ -2360,6 +2293,37 @@ async def utworz_ticket_lsc(
   await interaction.followup.send(
       f"✅ Utworzono ticket: {kanal.mention}", ephemeral=True
   )
+
+
+async def przejmij_ticket(
+    view: discord.ui.View,
+    interaction: discord.Interaction,
+    button: discord.ui.Button,
+):
+  """Aktualizuje embed ticketu zamiast wysyłać osobną wiadomość."""
+  if not czy_zarzad(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może przejąć ticket.", ephemeral=True
+    )
+    return
+  button.disabled = True
+  button.label = f"Przejęty: {interaction.user.display_name[:20]}"
+  button.style = discord.ButtonStyle.success
+  if not interaction.message or not interaction.message.embeds:
+    await interaction.response.edit_message(view=view)
+    return
+
+  embed = interaction.message.embeds[0].copy()
+  embed.color = KOLOR_LSC_NIEBIESKI
+  nazwa = "🔵  Status: w trakcie rozpatrywania"
+  wartosc = f"Przejęty przez {interaction.user.mention}"
+  for i, pole in enumerate(embed.fields):
+    if "Status" in (pole.name or ""):
+      embed.set_field_at(i, name=nazwa, value=wartosc, inline=True)
+      break
+  else:
+    embed.add_field(name=nazwa, value=wartosc, inline=True)
+  await interaction.response.edit_message(embed=embed, view=view)
 
 
 class WyborKategoriiTicketuSelect(discord.ui.Select):
