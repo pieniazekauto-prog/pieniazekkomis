@@ -6508,7 +6508,12 @@ def punkty_dostawy(tekst: str) -> str:
 def moze_dodac_dostawe(user: discord.abc.User) -> bool:
   if not isinstance(user, discord.Member):
     return False
-  return czy_zarzad(user) or wykryj_obecny_stopien_czlonka(user) is not None
+  dozwolone = {
+      1143211475637387407,  # Zarząd LSC
+      1300900654323339295,  # Inżynier
+      1386424398759723019,  # Trial Inżynier
+  }
+  return any(r.id in dozwolone for r in user.roles)
 
 
 class DostawaModal(discord.ui.Modal):
@@ -6642,7 +6647,7 @@ class DostawaView(discord.ui.View):
 async def dostawa_cmd(interaction: discord.Interaction):
   if not moze_dodac_dostawe(interaction.user):
     await interaction.response.send_message(
-        "❌ Tylko pracownicy LSC mogą zgłaszać dostawy.", ephemeral=True
+        "❌ Dostawy mogą zgłaszać tylko Zarząd i Inżynierowie.", ephemeral=True
     )
     return
   embed = discord.Embed(
