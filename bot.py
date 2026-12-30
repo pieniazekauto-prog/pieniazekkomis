@@ -6486,6 +6486,175 @@ async def panel_plakietek_cmd(
 # ==============================================================================
 # 9. START BOTA
 # ==============================================================================
+# ==============================================================================
+# DOSTAWY LSC (/dostawa)
+# ==============================================================================
+# nazwa: (kolor, emoji, czy coś od nich odbieramy)
+FIRMY_DOSTAW = {
+    "Burger Shot": ("#E67E22", "🍔", True),
+    "UwU Cafe": ("#FF77B7", "🐱", True),
+    "Weed Shop": ("#2ECC71", "🌿", True),
+    "LSPD": ("#3498DB", "🚓", True),
+    "EMS": ("#E74C3C", "🚑", False),
+}
+
+
+def punkty_dostawy(tekst: str) -> str:
+  """Każda niepusta linia to osobny punkt."""
+  linie = [l.strip().lstrip("-•* ").strip() for l in tekst.splitlines()]
+  return "\n".join(f"▫️ {l}" for l in linie if l)[:1024]
+
+
+def moze_dodac_dostawe(user: discord.abc.User) -> bool:
+  if not isinstance(user, discord.Member):
+    return False
+  return czy_zarzad(user) or wykryj_obecny_stopien_czlonka(user) is not None
+
+
+class DostawaModal(discord.ui.Modal):
+
+  def __init__(self, firma: str):
+    super().__init__(title=f"Dostawa: {firma}")
+    self.firma = firma
+    self.dostarczono = discord.ui.TextInput(
+        label="Co dostarczyliśmy",
+        placeholder="Każda linia to osobny punkt",
+        style=discord.TextStyle.paragraph,
+        max_length=700,
+    )
+    self.add_item(self.dostarczono)
+    self.odebrano = None
+    if FIRMY_DOSTAW[firma][2]:
+      self.odebrano = discord.ui.TextInput(
+          label="Co odebraliśmy (opcjonalnie)",
+          placeholder="Każda linia to osobny punkt",
+          style=discord.TextStyle.paragraph,
+          required=False,
+          max_length=700,
+      )
+      self.add_item(self.odebrano)
+    self.uwagi = discord.ui.TextInput(
+        label="Uwagi (opcjonalnie)",
+        style=discord.TextStyle.paragraph,
+        required=False,
+        max_length=500,
+    )
+    self.add_item(self.uwagi)
+
+  async def on_submit(self, interaction: discord.Interaction):
+    dostarczono = punkty_dostawy(self.dostarczono.value)
+    if not dostarczono:
+      await interaction.response.send_message(
+          "❌ Wpisz, co zostało dostarczone.", ephemeral=True
+      )
+      return
+
+    kolor, ikona, _ = FIRMY_DOSTAW[self.firma]
+    teraz = int(datetime.now(timezone.utc).timestamp())
+    embed = discord.Embed(
+        title=f"{ikona}  DOSTAWA  •  {self.firma.upper()}",
+        color=discord.Color.from_str(kolor),
+    )
+    embed.add_field(name="📦  Dostarczyliśmy", value=dostarczono, inline=False)
+    odebrano = punkty_dostawy(self.odebrano.value) if self.odebrano else ""
+    if odebrano:
+      embed.add_field(name="📥  Odebraliśmy", value=odebrano, inline=False)
+    if self.uwagi.value.strip():
+      embed.add_field(
+          name="📝  Uwagi", value=self.uwagi.value.strip(), inline=False
+      )
+    embed.add_field(
+        name="🚚  Dostarczył", value=interaction.user.mention, inline=True
+    )
+    embed.add_field(name="🕒  Kiedy", value=f"<t:{teraz}:f>", inline=True)
+    embed.set_footer(text="© 2026 Los Santos Customs  •  System Dostaw")
+
+    kwargs: dict = {
+        "embed": embed,
+        "allowed_mentions": discord.AllowedMentions.none(),
+    }
+    if LOGO_LSC_PATH.exists():
+      embed.set_thumbnail(url="attachment://logolsc.png")
+      kwargs["file"] = discord.File(LOGO_LSC_PATH, filename="logolsc.png")
+
+    await interaction.response.defer()
+    try:
+      await interaction.channel.send(**kwargs)
+    except discord.HTTPException:
+      await interaction.followup.send(
+          "❌ Bot nie może wysłać wiadomości na tym kanale.", ephemeral=True
+      )
+      return
+    await interaction.edit_original_response(
+        content=f"✅ Opublikowano dostawę dla **{self.firma}**.",
+        embed=None,
+        view=None,
+    )
+    await wyslij_log_komendy(
+        interaction.guild,
+        interaction.user,
+        "dostawa",
+        f"Firma: {self.firma} | Kanał: <#{interaction.channel_id}>",
+    )
+
+
+class DostawaView(discord.ui.View):
+
+  def __init__(self):
+    super().__init__(timeout=300)
+    self.firma: str | None = None
+
+  @discord.ui.select(
+      placeholder="Wybierz firmę",
+      options=[
+          discord.SelectOption(label=nazwa, emoji=dane[1])
+          for nazwa, dane in FIRMY_DOSTAW.items()
+      ],
+  )
+  async def wybor(
+      self, interaction: discord.Interaction, select: discord.ui.Select
+  ):
+    self.firma = select.values[0]
+    await interaction.response.defer()
+
+  @discord.ui.button(label="Dalej", style=discord.ButtonStyle.success)
+  async def dalej(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    if not self.firma:
+      await interaction.response.send_message(
+          "❌ Najpierw wybierz firmę.", ephemeral=True
+      )
+      return
+    await interaction.response.send_modal(DostawaModal(self.firma))
+
+  @discord.ui.button(label="Anuluj", style=discord.ButtonStyle.secondary)
+  async def anuluj(
+      self, interaction: discord.Interaction, button: discord.ui.Button
+  ):
+    self.stop()
+    await interaction.response.edit_message(
+        content="Anulowano.", embed=None, view=None
+    )
+
+
+@bot.tree.command(name="dostawa", description="Zgłoś dostawę LSC dla firmy")
+async def dostawa_cmd(interaction: discord.Interaction):
+  if not moze_dodac_dostawe(interaction.user):
+    await interaction.response.send_message(
+        "❌ Tylko pracownicy LSC mogą zgłaszać dostawy.", ephemeral=True
+    )
+    return
+  embed = discord.Embed(
+      title="🚚  Nowa dostawa LSC",
+      description="Wybierz firmę, a potem kliknij **Dalej**.",
+      color=KOLOR_LSC_CZERWONY,
+  )
+  await interaction.response.send_message(
+      embed=embed, view=DostawaView(), ephemeral=True
+  )
+
+
 if __name__ == "__main__":
   keep_alive()
   token = os.getenv("DISCORD_TOKEN") or ""
