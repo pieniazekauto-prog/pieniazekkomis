@@ -2117,18 +2117,31 @@ WSKAZOWKI_TICKETOW = {
 def zbuduj_opis_powitalny(guild: discord.Guild, imie_ic: str) -> str:
   emoji = discord.utils.get(guild.emojis, name="LSC")
   lsc = str(emoji) if emoji else "🔧"
+  linia = "# ════════════════════════════\n"
   imie = re.sub(r"[`~\n]", "", imie_ic).strip() or "Imię Nazwisko"
   return (
       f"# {lsc} WITAMY W SZEREGACH {lsc}\n"
       "## 📸  WYMAGANE:\n"
       "### Wyślij tutaj Screen ZAAKCEPTOWANEGO PODANIA!\n"
       "> ⚠️ Bez screena nie otrzymasz JOBA.\n"
-      f"{LINIA_ODZNAKI_KOMPAKT}\n"
-      "📕 <#1104248010113818697>  •  🔎 <#1509856390276055160>\n"
-      "📝 <#1510734297143709896>  •  🎓 <#1170451221241401464>\n"
-      f"```\n/opis ~w~ LSC ~n~ ~HC_155~Praktykant ~n~~w~[~HC_118~XX~w~] {imie}\n```"
-      "🚗 Prawo jazdy kat. B jest **obowiązkowe**.\n"
-      "⏳ Po odbiór JOBA zgłoś się IC do Zarządu w ciągu **24h**."
+      + linia
+      + "> Zapoznaj się szczegółowo z <#1104248010113818697> - wchodząc w"
+      " szeregi LSC automatycznie go akceptujesz!\n"
+      "> Przeczytaj jakie są <#1509856390276055160> i sprawdź jak poprawnie"
+      " rozpocząć służbę na kanale <#1510734297143709896>\n"
+      "> Przygotuj się do testu na kanale <#1170451221241401464>\n"
+      + linia
+      + "## WZÓR NA RAPORT\n"
+      "```\nData:\nGodzina rozpoczęcia służby:\nGodzina zakończenia służby:\n"
+      "Suma:\nSuma tygodniowa:\n```\n"
+      + linia
+      + "## PLAKIETKA\n"
+      f"```\n/opis ~w~ LSC ~n~ ~HC_155~Praktykant ~n~~w~[~HC_118~XX~w~] {imie}\n```\n"
+      + linia
+      + "## Bez prawa jazdy kategorii B ani rusz… a już na pewno nie do pracy\n"
+      + linia
+      + f"{lsc} PO ODBIÓR JOBA ZAPRASZAMY IC DO KOGOŚ Z ZARZĄDU MASZ NA TO"
+      f" 24H! {lsc}"
   )
 
 
