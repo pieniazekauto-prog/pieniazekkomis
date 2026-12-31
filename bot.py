@@ -837,62 +837,36 @@ async def cofnij_minus_pracownikowi(
     guild: discord.Guild,
     pracownik: discord.Member,
     zarzadzajacy: discord.Member,
+    ilosc: int = 1,
 ) -> tuple[bool, int, str, str]:
-  user_role_ids = {r.id for r in pracownik.roles}
-  obecny_poziom = sprawdz_obecny_poziom_minusa(pracownik)
-
-  if obecny_poziom <= 0:
+  obecny = sprawdz_obecny_poziom_minusa(pracownik)
+  if obecny <= 0:
     return False, 0, "0/3", "Pracownik nie posiada żadnego minusa"
 
-  nowy_poziom = obecny_poziom - 1
-  nowa_etykieta = "0/3" if nowy_poziom == 0 else f"{nowy_poziom}/3"
-  nowa_rola: discord.Role | None = None
-  if nowy_poziom > 0:
-    nowa_rola_id = next(
-        rid for p, _, rid in ROLE_MINUSOW if p == nowy_poziom
-    )
-    nowa_rola = guild.get_role(nowa_rola_id)
+  # Poziom liczony od razu: role w pamięci bota nie odświeżają się natychmiast
+  nowy = max(0, obecny - max(1, ilosc))
+  etykieta = f"{nowy}/3"
+  nowa_rola = None
+  if nowy > 0:
+    nowa_rola = guild.get_role(next(r for p, _, r in ROLE_MINUSOW if p == nowy))
     if not nowa_rola:
-      return (
-          False,
-          obecny_poziom,
-          f"{obecny_poziom}/3",
-          f"Brak roli dla {nowa_etykieta} na serwerze",
-      )
+      return False, obecny, f"{obecny}/3", f"Brak roli dla {etykieta}"
 
-  role_do_zdjecia: list[discord.Role] = []
-  for poziom, _, role_id in ROLE_MINUSOW:
-    if poziom != nowy_poziom and role_id in user_role_ids:
-      rola = guild.get_role(role_id)
-      if rola:
-        role_do_zdjecia.append(rola)
-
+  posiadane = {r.id for r in pracownik.roles}
+  do_zdjecia = [
+      rola
+      for p, _, rid in ROLE_MINUSOW
+      if p != nowy and rid in posiadane and (rola := guild.get_role(rid))
+  ]
+  powod = f"Cofnięcie minusa przez {zarzadzajacy.display_name}"
   try:
-    if role_do_zdjecia:
-      await pracownik.remove_roles(
-          *role_do_zdjecia,
-          reason=(
-              f"Cofnięcie minusa do {nowa_etykieta} przez"
-              f" {zarzadzajacy.display_name}"
-          ),
-      )
     if nowa_rola and nowa_rola not in pracownik.roles:
-      await pracownik.add_roles(
-          nowa_rola,
-          reason=(
-              f"Ustawienie minusa {nowa_etykieta} przez"
-              f" {zarzadzajacy.display_name}"
-          ),
-      )
+      await pracownik.add_roles(nowa_rola, reason=powod)
+    if do_zdjecia:
+      await pracownik.remove_roles(*do_zdjecia, reason=powod)
   except discord.Forbidden:
-    return (
-        False,
-        obecny_poziom,
-        f"{obecny_poziom}/3",
-        "Brak uprawnień bota do zmiany ról",
-    )
-
-  return True, nowy_poziom, nowa_etykieta, f"Cofnięto do {nowa_etykieta}"
+    return False, obecny, f"{obecny}/3", "Brak uprawnień bota do zmiany ról"
+  return True, nowy, etykieta, f"Usunięto {obecny - nowy} ({obecny}/3 → {etykieta})"
 
 
 async def nadaj_pochwaly_pracownikowi(
@@ -1204,9 +1178,13 @@ class PotwierdzPlusInzView(discord.ui.View):
 
 
 class CofnijMinusModal(discord.ui.Modal, title="Cofnięcie minusa — LSC"):
+  ile = discord.ui.TextInput(
+      label="Ile minusów usunąć? (1, 2 lub 3)",
+      default="1",
+      max_length=1,
+  )
   powod_cofniecia = discord.ui.TextInput(
       label="Powód cofnięcia minusa",
-      placeholder="np. Poprawa aktywności / pomyłka przy nadaniu",
       required=False,
       default="Cofnięcie minusa",
       max_length=250,
@@ -1228,74 +1206,57 @@ class CofnijMinusModal(discord.ui.Modal, title="Cofnięcie minusa — LSC"):
   async def on_submit(self, interaction: discord.Interaction):
     if not interaction.guild or not isinstance(interaction.user, discord.Member):
       return
+    wpisane = self.ile.value.strip()
+    if wpisane not in ("1", "2", "3"):
+      await interaction.response.send_message(
+          "❌ Wpisz liczbę **1, 2 lub 3**.", ephemeral=True
+      )
+      return
+    await interaction.response.defer(ephemeral=True, thinking=True)
 
-    powod_czysty = czysta_wartosc_kodu(
-        self.powod_cofniecia.value.strip() or "Cofnięcie minusa"
-    )
+    powod = czysta_wartosc_kodu(self.powod_cofniecia.value or "Cofnięcie minusa")
     wyniki: list[str] = []
-
+    zostaly = False
     for uid in self.target_ids:
       member = interaction.guild.get_member(uid)
       if not member:
-        try:
-          member = await interaction.guild.fetch_member(uid)
-        except discord.NotFound:
-          member = None
-      if not member:
         wyniki.append(f"• ID `{uid}` — brak na serwerze")
         continue
-
-      ok, _, nowa_etykieta, status = await cofnij_minus_pracownikowi(
-          interaction.guild, member, interaction.user
+      ok, nowy, _, status = await cofnij_minus_pracownikowi(
+          interaction.guild, member, interaction.user, ilosc=int(wpisane)
       )
-      if ok:
-        wyniki.append(
-            f"• {format_ping_i_nick(member)} — **{status}** (obecnie"
-            f" `{nowa_etykieta}`)"
-        )
-      else:
-        wyniki.append(f"• {format_ping_i_nick(member)} — {status}")
+      zostaly = zostaly or nowy > 0
+      wyniki.append(f"• {format_ping_i_nick(member)} — {status}")
 
-    self.button_ref.disabled = True
-    self.button_ref.label = (
-        f"Cofnięto minus ({interaction.user.display_name[:16]})"
-    )
-
+    # Przycisk znika dopiero, gdy nikomu nie zostały minusy
+    if not zostaly:
+      self.button_ref.disabled = True
+      self.button_ref.label = f"Cofnięto ({interaction.user.display_name[:16]})"
     if self.message_ref and self.message_ref.embeds:
       embed = self.message_ref.embeds[0].copy()
       opis = embed.description or ""
       dopisek = (
-          f"\n↩️ · **Cofnął minus:** {format_tylko_ping(interaction.user)}"
-          f" | **Powód:** *{powod_czysty}*"
+          f"\n↩️ · **Cofnięto {wpisane}:** {interaction.user.mention}"
+          f" | *{powod}*"
       )
-      stopka_max = f"\n{LINIA_SZEROKA}\n{MAX_SZEROKOSC_SPACER}"
-      if stopka_max in opis:
-        opis = opis.replace(stopka_max, f"{dopisek}{stopka_max}")
-      else:
-        opis = f"{opis}{dopisek}"
-      embed.description = opis
-      wymus_max_szerokosc_embeda(embed)
+      stopka = f"\n{LINIA_SZEROKA}\n{MAX_SZEROKOSC_SPACER}"
+      opis = (
+          opis.replace(stopka, dopisek + stopka)
+          if stopka in opis
+          else opis + dopisek
+      )
+      embed.description = opis[:4096]
       try:
         await self.message_ref.edit(embed=embed, view=self.view_ref)
-      except Exception:
+      except discord.HTTPException:
         pass
-    elif self.message_ref:
-      try:
-        await self.message_ref.edit(view=self.view_ref)
-      except Exception:
-        pass
-
     await wyslij_log_komendy(
         interaction.guild,
         interaction.user,
         "przycisk: cofnij_minus",
-        f"Powód: `{powod_czysty}` | " + "; ".join(wyniki),
+        f"Powód: `{powod}` | " + " | ".join(wyniki),
     )
-    await interaction.response.send_message(
-        f"✅ Wynik cofnięcia minusa (**Powód:** *{powod_czysty}*):\n"
-        + "\n".join(wyniki),
-        ephemeral=True,
-    )
+    await interaction.followup.send("\n".join(wyniki), ephemeral=True)
 
 
 class CofnijMinusView(discord.ui.View):
@@ -2156,28 +2117,18 @@ WSKAZOWKI_TICKETOW = {
 def zbuduj_opis_powitalny(guild: discord.Guild, imie_ic: str) -> str:
   emoji = discord.utils.get(guild.emojis, name="LSC")
   lsc = str(emoji) if emoji else "🔧"
-  linia = "# ════════════════════════════\n"
   imie = re.sub(r"[`~\n]", "", imie_ic).strip() or "Imię Nazwisko"
   return (
-      f"# {lsc} WITAMY W LOS SANTOS CUSTOMS {lsc}\n"
-      + linia
-      + "> Zapoznaj się szczegółowo z <#1104248010113818697> - wchodząc w"
-      " szeregi LSC automatycznie go akceptujesz!\n"
-      "> Przeczytaj jakie są <#1509856390276055160> i sprawdź jak poprawnie"
-      " rozpocząć służbę na kanale <#1510734297143709896>\n"
-      "> Przygotuj się do testu na kanale <#1170451221241401464>\n"
-      + linia
-      + "## WZÓR NA RAPORT\n"
-      "```\nData:\nGodzina rozpoczęcia służby:\nGodzina zakończenia służby:\n"
-      "Suma:\nSuma tygodniowa:\n```\n"
-      + linia
-      + "## PLAKIETKA\n"
-      f"```\n/opis ~w~ LSC ~n~ ~HC_155~Praktykant ~n~~w~[~HC_118~XX~w~] {imie}\n```\n"
-      + linia
-      + "## Bez prawa jazdy kategorii B ani rusz… a już na pewno nie do pracy\n"
-      + linia
-      + f"{lsc} PO ODBIÓR JOBA ZAPRASZAMY IC DO KOGOŚ Z ZARZĄDU MASZ NA TO"
-      f" 24H! {lsc}"
+      f"# {lsc} WITAMY W SZEREGACH {lsc}\n"
+      "## 📸  WYMAGANE:\n"
+      "### Wyślij tutaj Screen ZAAKCEPTOWANEGO PODANIA!\n"
+      "> ⚠️ Bez screena nie otrzymasz JOBA.\n"
+      f"{LINIA_ODZNAKI_KOMPAKT}\n"
+      "📕 <#1104248010113818697>  •  🔎 <#1509856390276055160>\n"
+      "📝 <#1510734297143709896>  •  🎓 <#1170451221241401464>\n"
+      f"```\n/opis ~w~ LSC ~n~ ~HC_155~Praktykant ~n~~w~[~HC_118~XX~w~] {imie}\n```"
+      "🚗 Prawo jazdy kat. B jest **obowiązkowe**.\n"
+      "⏳ Po odbiór JOBA zgłoś się IC do Zarządu w ciągu **24h**."
   )
 
 
@@ -2198,12 +2149,7 @@ async def utworz_ticket_lsc(
   if kategoria_key == "raport":
     prefiks = "raport"
     embed = discord.Embed(
-        description=(
-            "## 📸  WYMAGANE: WYŚLIJ SCREEN\n"
-            "### Wyślij tutaj zrzut ekranu **ZAAKCEPTOWANEGO PODANIA**!\n"
-            "> ⚠️ Bez screena nie otrzymasz JOBA.\n\n"
-            + zbuduj_opis_powitalny(guild, imie_nazwisko_ic or "")
-        ),
+        description=zbuduj_opis_powitalny(guild, imie_nazwisko_ic or ""),
         color=KOLOR_LSC_CZERWONY,
     )
     widok: discord.ui.View = PanelRaportuTicketuView()
@@ -2287,14 +2233,14 @@ async def utworz_ticket_lsc(
   embed.timestamp = datetime.now(timezone.utc)
   embed.set_footer(text=stopka)
   # Zarząd pingowany przy raporcie i kontakcie; skarga i odwołanie bez pingu
-  pinguj = kategoria_key in ("raport", "kontakt_zarzad")
+  pinguj = kategoria_key == "kontakt_zarzad"
   tresc = (
       f"🔔 <@&{ROL_PING_ZARZAD_ID}> | {interaction.user.mention}"
       if pinguj
       else f"{interaction.user.mention} ⏳ Oczekuj na odpowiedź Zarządu."
   )
   if kategoria_key == "raport":
-    tresc += "\n📸 **Wyślij tutaj screen zaakceptowanego podania!**"
+    tresc = None  # raport nie pinguje Zarządu
   await kanal.send(
       content=tresc,
       embed=embed,
@@ -2303,6 +2249,14 @@ async def utworz_ticket_lsc(
           roles=pinguj, users=True, everyone=False
       ),
   )
+  if kategoria_key == "raport":
+    await kanal.send(
+        f"# {interaction.user.mention} Zapoznaj się z informacjami powyżej,"
+        " wyślij screen zaakceptowanego podania i spinguj Zarząd LSC",
+        allowed_mentions=discord.AllowedMentions(
+            users=True, roles=False, everyone=False
+        ),
+    )
   await log_ticketu(guild, interaction.user, kanal, "Ticket otwarty")
   await interaction.followup.send(
       f"✅ Utworzono ticket: {kanal.mention}", ephemeral=True
@@ -6647,102 +6601,186 @@ async def log_przejecia(interaction: discord.Interaction):
     )
 
 
+MIESIACE = "sty lut mar kwi maj cze lip sie wrz paź lis gru".split()
+
+
+def _data(d: datetime) -> str:
+  d = d.astimezone(STREFA)
+  return f"{d.day} {MIESIACE[d.month - 1]} {d.year}, {d:%H:%M}"
+
+
 def _tekst_html(guild: discord.Guild, tekst: str) -> str:
+  # Najpierw escape: treść od użytkowników nie może stać się kodem strony
+  t = html.escape((tekst or "").replace("\u2800", ""))
+  t = re.sub(r"[━═]{5,}", "\x00", t)
+  bloki: list[str] = []
+
+  def blok(m):
+    bloki.append(f"<pre>{m.group(1).strip()}</pre>")
+    return f"\x01{len(bloki) - 1}\x01"
+
+  t = re.sub(r"```(?:\w+\n)?(.*?)```", blok, t, flags=re.S)
+
+  def chip(nazwa: str, ident: str) -> str:
+    return f'<span class="ping">{html.escape(nazwa)} <i>{ident}</i></span>'
+
   def osoba(m):
     u = guild.get_member(int(m.group(1)))
-    return f"@{u.display_name}" if u else "@użytkownik"
+    return chip(f"@{u.display_name}" if u else "@poza serwerem", m.group(1))
 
   def rola(m):
     r = guild.get_role(int(m.group(1)))
-    return f"@{r.name}" if r else "@rola"
+    return chip(f"@{r.name}" if r else "@rola", m.group(1))
 
   def kanal(m):
     k = guild.get_channel(int(m.group(1)))
-    return f"#{k.name}" if k else "#kanał"
+    return chip(f"#{k.name}" if k else "#kanał", m.group(1))
 
-  tekst = re.sub(r"<@!?(\d+)>", osoba, tekst or "")
-  tekst = re.sub(r"<@&(\d+)>", rola, tekst)
-  tekst = re.sub(r"<#(\d+)>", kanal, tekst)
-  # Najpierw escape: treść od użytkowników nie może stać się kodem strony
-  t = html.escape(tekst.replace("\u2800", ""))
-  t = re.sub(r"```(?:\w+\n)?(.*?)```", r"<pre>\1</pre>", t, flags=re.S)
+  def czas(m):
+    return _data(datetime.fromtimestamp(int(m.group(1)), timezone.utc))
+
+  t = re.sub(r"&lt;@!?(\d+)&gt;", osoba, t)
+  t = re.sub(r"&lt;@&amp;(\d+)&gt;", rola, t)
+  t = re.sub(r"&lt;#(\d+)&gt;", kanal, t)
+  t = re.sub(r"&lt;t:(\d+)(?::\w)?&gt;", czas, t)
+  t = re.sub(
+      r"&lt;a?:(\w+):(\d+)&gt;",
+      r'<img class="emoji" alt=":\1:" src="https://cdn.discordapp.com/emojis/\2.png">',
+      t,
+  )
   t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
-  t = re.sub(r"(?m)^#{1,3} (.+)$", r"<b>\1</b>", t)
-  return t.replace("\n", "<br>")
+  t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
+  t = re.sub(r"(?m)^-# (.+)$", r"<small>\1</small>", t)
+  t = re.sub(r"(?m)^# (.+)$", r"<h2>\1</h2>", t)
+  t = re.sub(r"(?m)^#{2,3} (.+)$", r"<h3>\1</h3>", t)
+  t = re.sub(r"(?m)^&gt; (.+)$", r"<blockquote>\1</blockquote>", t)
+  t = re.sub(r"(</h2>|</h3>|</blockquote>)\n", r"\1", t)
+  t = t.replace("\x00", "<hr>").strip().replace("\n", "<br>")
+  return re.sub("\x01(\\d+)\x01", lambda m: bloki[int(m.group(1))], t)
 
 
 STYL_TRANSKRYPTU = """
 :root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#0f1012;color:#dbdee1;font:15px/1.55 system-ui,'Segoe UI',sans-serif}
-.wrap{max-width:900px;margin:auto;padding:24px 16px}
-header{background:linear-gradient(135deg,#c0392b,#5c1a14);border-radius:16px;padding:28px;color:#fff}
-header h1{margin:4px 0 0;font-size:26px}header small{letter-spacing:.14em;opacity:.8}
-.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:16px 0}
-.info div{background:#1a1b1e;border:1px solid #2a2b30;border-radius:12px;padding:12px}
-.info span{display:block;font-size:11px;text-transform:uppercase;color:#8b8f97}
-main{background:#1a1b1e;border:1px solid #2a2b30;border-radius:16px;padding:8px 16px}
-.msg{display:flex;gap:12px;padding:12px 0;border-bottom:1px solid #26272b;overflow-wrap:anywhere}
-.msg:last-child{border:0}.av{width:40px;height:40px;border-radius:50%;flex:none}
-.body{flex:1;min-width:0}.who{font-weight:600;color:#fff}.time{font-size:12px;color:#8b8f97;margin-left:8px}
-.bot{background:#5865f2;border-radius:4px;font-size:10px;padding:1px 5px;margin-left:6px}
-.emb{border-left:4px solid;background:#232428;border-radius:8px;padding:10px 14px;margin-top:6px}
-pre{white-space:pre-wrap;background:#111214;border-radius:8px;padding:10px}
+body{margin:0;color:#e4e1ee;font:15px/1.6 system-ui,'Segoe UI',sans-serif;background:#09070f;
+background-image:radial-gradient(ellipse at 50% 0,#2a1150 0,#09070f 60%);background-attachment:fixed}
+header{display:grid;grid-template-columns:1fr auto 1fr;gap:16px;align-items:start;padding:26px 30px;
+background:#120d1fee;border-bottom:2px solid #8b5cf6;border-radius:0 0 18px 18px}
+.logo{font-size:20px;font-weight:800;color:#fff}.logo small{display:block;font-size:11px;letter-spacing:.2em;color:#a78bfa}
+.mid{text-align:center}.right{text-align:right}
+.lab{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#9d93b8}
+.big{font-size:23px;font-weight:800;color:#fff}
+.wrap{max-width:920px;margin:auto;padding:24px 16px}
+.info{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.info div{background:#15101f;border:1px solid #2d2344;border-radius:12px;padding:12px 14px;overflow-wrap:anywhere}
+.people{margin:12px 0 24px;background:#15101f;border:1px solid #2d2344;border-radius:12px;padding:12px 14px}
+.msg{display:flex;gap:16px;padding:11px 0;overflow-wrap:anywhere}
+.av{width:42px;height:42px;border-radius:50%;flex:none}.body{flex:1;min-width:0}
+.who{font-weight:700;color:#fff}.time,.uid{font-size:12px;color:#8f86a8;margin-left:8px}
+.bot{background:#7c3aed;color:#fff;border-radius:4px;font-size:10px;font-weight:700;padding:2px 6px;margin-left:8px}
+.emb{background:#15101f;border:1px solid #2d2344;border-left:4px solid;border-radius:12px;padding:16px;margin-top:8px}
+.title{font-size:20px;font-weight:800;color:#fff}
+.field{margin-top:12px}.field b.name{display:block;color:#fff}
+.ping{background:#3b2370;color:#e3d7ff;border-radius:5px;padding:1px 6px;white-space:nowrap}
+.ping i{font-style:normal;font-size:11px;color:#b9a3f0}
+pre{white-space:pre-wrap;background:#0c0915;border:1px solid #2d2344;border-radius:10px;padding:12px 16px}
+code{background:#0c0915;border-radius:4px;padding:1px 5px}
+blockquote{margin:4px 0;padding-left:10px;border-left:3px solid #5b4a82}
+h2,h3{margin:6px 0;color:#fff}h2{font-size:21px}h3{font-size:16px}small{color:#9d93b8}
+hr{border:0;border-top:1px solid #2d2344}.emoji{height:1.3em;vertical-align:middle}
+.btn{display:inline-block;background:#2d2344;border-radius:8px;padding:6px 14px;margin:8px 6px 0 0;font-size:13px}
 img.att{display:block;max-width:100%;border-radius:10px;margin-top:8px}
-.file{display:inline-block;background:#232428;border-radius:8px;padding:8px 12px;margin-top:6px}
-footer{text-align:center;color:#8b8f97;font-size:12px;padding:20px}
+.file{display:inline-block;background:#15101f;border:1px solid #2d2344;border-radius:8px;padding:8px 12px;margin-top:6px}
+footer{text-align:center;color:#8f86a8;font-size:12px;padding:24px}
+@media(max-width:640px){header{grid-template-columns:1fr}.mid,.right{text-align:left}}
 """
 
 
 async def zbuduj_transkrypt(kanal, info: list[tuple[str, str]]) -> tuple[str, list]:
   guild = kanal.guild
   wiadomosci = [m async for m in kanal.history(limit=2000, oldest_first=True)]
+  dane = dict(info)
   wolne = 5 * 1024 * 1024  # limit zdjęć zapisanych w środku pliku
+  osoby: dict[int, str] = {}
+  przejal = "nikt"
   bloki = []
   for m in wiadomosci:
-    czesci = [_tekst_html(guild, m.content)]
+    autor = m.author
+    if not autor.bot:
+      osoby[autor.id] = autor.display_name
+    czesci = [f"<div>{_tekst_html(guild, m.content)}</div>"] if m.content else []
     for e in m.embeds:
-      kolor = f"#{e.color.value:06x}" if e.color else "#4e5058"
-      srodek = f"<b>{html.escape(e.title or '')}</b><br>" if e.title else ""
-      srodek += _tekst_html(guild, e.description or "")
+      kolor = f"#{e.color.value:06x}" if e.color else "#8b5cf6"
+      srodek = f'<div class="lab">{html.escape(e.author.name)}</div>' if e.author.name else ""
+      if e.title:
+        srodek += f'<div class="title">{_tekst_html(guild, e.title)}</div>'
+      srodek += f"<div>{_tekst_html(guild, e.description or '')}</div>"
       for f in e.fields:
+        znalezione = re.search(r"Przejęty przez <@!?(\d+)>", f.value or "")
+        if znalezione:
+          u = guild.get_member(int(znalezione.group(1)))
+          przejal = f"{u.display_name if u else 'poza serwerem'} ({znalezione.group(1)})"
         srodek += (
-            f"<p><b>{html.escape(f.name or '')}</b><br>"
-            f"{_tekst_html(guild, f.value or '')}</p>"
+            f'<div class="field"><b class="name">{_tekst_html(guild, f.name or "")}</b>'
+            f"{_tekst_html(guild, f.value or '')}</div>"
         )
-      czesci.append(f'<div class="emb" style="border-color:{kolor}">{srodek}</div>')
+      if e.footer.text:
+        srodek += f"<hr><small>{_tekst_html(guild, e.footer.text)}</small>"
+      czesci.append(f'<div class="emb" style="border-left-color:{kolor}">{srodek}</div>')
+    for rzad in m.components:
+      for element in getattr(rzad, "children", []):
+        etykieta = getattr(element, "label", None)
+        if etykieta:
+          czesci.append(f'<span class="btn">{html.escape(etykieta)}</span>')
     for a in m.attachments:
       nazwa = html.escape(a.filename)
       typ = (a.content_type or "").split(";")[0]
       if typ in ("image/png", "image/jpeg", "image/gif", "image/webp") and a.size <= wolne:
         try:
-          dane = base64.b64encode(await a.read()).decode()
+          b64 = base64.b64encode(await a.read()).decode()
           wolne -= a.size
-          czesci.append(f'<img class="att" alt="{nazwa}" src="data:{typ};base64,{dane}">')
+          czesci.append(f'<img class="att" alt="{nazwa}" src="data:{typ};base64,{b64}">')
           continue
         except discord.HTTPException:
           pass
       czesci.append(f'<div class="file">📎 {nazwa} (pliku nie zapisano w archiwum)</div>')
-    autor = m.author
     znacznik = '<span class="bot">BOT</span>' if autor.bot else ""
     bloki.append(
         f'<div class="msg"><img class="av" alt="" src="{html.escape(autor.display_avatar.url)}">'
         f'<div class="body"><span class="who">{html.escape(autor.display_name)}</span>{znacznik}'
-        f'<span class="time">{m.created_at.astimezone(STREFA).strftime("%d.%m.%Y %H:%M")}</span>'
-        f'<div>{"".join(czesci)}</div></div></div>'
+        f'<span class="time">{_data(m.created_at)}</span><span class="uid">ID {autor.id}</span>'
+        f'{"".join(czesci)}</div></div>'
     )
-  info = info + [("Liczba wiadomości", str(len(wiadomosci)))]
-  kafle = "".join(
-      f"<div><span>{html.escape(k)}</span>{html.escape(v)}</div>" for k, v in info
+
+  wlasciciel_id = _wyciagnij_id_z_tekstu(getattr(kanal, "topic", None) or "")
+  wlasciciel = html.escape(dane.get("Otworzył", "brak danych"))
+  if wlasciciel_id:
+    wlasciciel += f" • ID {wlasciciel_id}"
+  kafle = [
+      ("Ticket", f"#{kanal.name}"),
+      ("Otwarto", dane.get("Otwarto", "")),
+      ("Zamknięto", dane.get("Zamknięto", "")),
+      ("Przejął", przejal),
+      ("Zamknął", dane.get("Zamknął", "")),
+      ("ID kanału", str(kanal.id)),
+  ]
+  siatka = "".join(
+      f'<div><span class="lab">{html.escape(k)}</span><br>{html.escape(v)}</div>'
+      for k, v in kafle
+  )
+  uczestnicy = " ".join(
+      f'<span class="ping">{html.escape(n)} <i>{i}</i></span>' for i, n in osoby.items()
   )
   strona = (
       '<!doctype html><html lang="pl"><head><meta charset="utf-8">'
       '<meta name="viewport" content="width=device-width,initial-scale=1">'
-      f"<title>Transkrypt #{html.escape(kanal.name)}</title><style>{STYL_TRANSKRYPTU}</style></head>"
-      '<body><div class="wrap"><header><small>LOS SANTOS CUSTOMS • OSLORP</small>'
-      f"<h1>Transkrypt #{html.escape(kanal.name)}</h1></header>"
-      f'<section class="info">{kafle}</section><main>{"".join(bloki)}</main>'
-      "<footer>Dokument wygenerowany automatycznie • Centrum Obsługi LSC</footer>"
-      "</div></body></html>"
+      f"<title>Transkrypt #{html.escape(kanal.name)}</title><style>{STYL_TRANSKRYPTU}</style></head><body>"
+      '<header><div class="logo">LOS SANTOS CUSTOMS<small>OSLOROLEPLAY</small></div>'
+      f'<div class="mid"><div class="lab">Kategoria</div><div class="big">{html.escape(dane.get("Kategoria", "Ticket"))}</div>'
+      f"<div>Właściciel: {wlasciciel}</div></div>"
+      f'<div class="right"><div class="lab">Ilość wiadomości</div><div class="big">{len(wiadomosci)}</div></div></header>'
+      f'<div class="wrap"><div class="info">{siatka}</div>'
+      f'<div class="people"><span class="lab">Uczestnicy</span><br>{uczestnicy or "brak"}</div>'
+      f'{"".join(bloki)}<footer>Los Santos Customs • Automatyczne archiwum</footer></div></body></html>'
   )
   return strona, wiadomosci
 
