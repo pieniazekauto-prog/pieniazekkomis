@@ -6932,6 +6932,292 @@ async def usun_ticket(kanal, kto, *, reason: str) -> bool:
   return True
 
 
+# >>> ZMIANY-LSC-START
+# ==============================================================================
+# ZMIANY LSC: dywaniki, info na ticketach, odznaki 00-09, Zastępca z 04
+# Wklej CAŁY ten blok na końcu bota, tuż PRZED linią:  if __name__ == "__main__":
+# ==============================================================================
+
+# --- 1. ZAKRESY ODZNAK: Zastępca 02-04, Asystent 05-06 ---
+ZAKRESY_ODZNAK = {"r_02_03": (2, 4), "r_04_06": (5, 6)}
+
+for _s in STOPIE_HIERARCHIA + RECZNIE_RANGI_ODZNAK:
+  _klucz = _s.get("badge_section_key") or _s.get("key")
+  if _klucz in ZAKRESY_ODZNAK:
+    _s["min_nr"], _s["max_nr"] = ZAKRESY_ODZNAK[_klucz]
+
+
+# --- 2. NUMERY 00-09 ZAWSZE DWUCYFROWE ---
+def nr2(numer) -> str:
+  t = str(numer or "").strip().strip("[]")
+  return str(int(t)).zfill(2) if t.isdecimal() and int(t) < 10 else t
+
+
+def _popraw_stan(stan: dict) -> dict:
+  """Poprawia też dane już zapisane w Supabase (zakresy, zera, odznaka 04)."""
+  for sek in stan.get("kolejnosc", []):
+    if sek.get("key") in ZAKRESY_ODZNAK:
+      sek["min_nr"], sek["max_nr"] = ZAKRESY_ODZNAK[sek["key"]]
+  wpisy = stan.setdefault("wpisy", {})
+  for lista in wpisy.values():
+    for w in lista:
+      w["numer"] = nr2(w.get("numer"))
+  czworki = [w for w in wpisy.get("r_04_06", []) if w["numer"] == "04"]
+  if czworki:
+    wpisy["r_04_06"] = [w for w in wpisy["r_04_06"] if w["numer"] != "04"]
+    wpisy.setdefault("r_02_03", []).extend(czworki)
+  return stan
+
+
+_stare_wczytaj = wczytaj_stan_odznak
+_stare_zapisz = zapisz_stan_odznak
+_stary_nick = zbuduj_nick_pracownika
+_stara_nazwa = zbuduj_nazwe_ticketu_odznaki
+_stary_wolny = znajdz_pierwszy_wolny_numer_w_stopniu
+
+
+def wczytaj_stan_odznak() -> dict:
+  return _popraw_stan(_stare_wczytaj())
+
+
+def zapisz_stan_odznak(stan: dict) -> None:
+  _stare_zapisz(_popraw_stan(stan))
+
+
+def zbuduj_nick_pracownika(numer: str | None, imie_nazwisko: str) -> str:
+  return _stary_nick(nr2(numer) if numer else numer, imie_nazwisko)
+
+
+def zbuduj_nazwe_ticketu_odznaki(numer: str, imie_nazwisko: str) -> str:
+  return _stara_nazwa(nr2(numer), imie_nazwisko)
+
+
+def znajdz_pierwszy_wolny_numer_w_stopniu(
+    stan: dict, stopien: dict, wykluczone_numery: set[str] | None = None
+) -> str | None:
+  wolny = _stary_wolny(stan, stopien, wykluczone_numery)
+  return nr2(wolny) if wolny is not None else None
+
+
+def _znajdz_wpis_po_numerze(
+    wpisy_map: dict[str, list[dict]], numer: str
+) -> tuple[str | None, int | None, dict | None]:
+  cel = nr2(numer)
+  for sec_key, lista in wpisy_map.items():
+    for idx, item in enumerate(lista):
+      if nr2(item.get("numer")) == cel:
+        return sec_key, idx, item
+  return None, None, None
+
+
+# --- 3. TICKETY: widoczna wiadomość, kto dodał osobę / zmienił nazwę ---
+class ZmienNazweTicketuModal(discord.ui.Modal, title="Zmiana nazwy ticketu"):
+  nowa_nazwa = discord.ui.TextInput(
+      label="Nowa nazwa kanału / ticketu",
+      placeholder="np. 162-xavier-malibu",
+      required=True,
+      max_length=80,
+  )
+
+  async def on_submit(self, interaction: discord.Interaction):
+    kanal = interaction.channel
+    if not czy_zarzad(interaction.user) or not isinstance(
+        kanal, (discord.TextChannel, discord.Thread)
+    ):
+      await interaction.response.send_message("❌ Brak uprawnień.", ephemeral=True)
+      return
+    czysta = normalizuj_nazwe_ticketu(self.nowa_nazwa.value)
+    if not czysta:
+      await interaction.response.send_message(
+          "❌ Podaj poprawną nazwę.", ephemeral=True
+      )
+      return
+    # Discord czasem wstrzymuje zmianę nazwy (limit), więc odpowiadamy od razu
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+      await kanal.edit(name=czysta)
+    except discord.HTTPException:
+      await interaction.followup.send("❌ Nie udało się zmienić nazwy.", ephemeral=True)
+      return
+    await kanal.send(
+        f"✏️ Zmieniono nazwę ticketu na **{czysta}** przez {interaction.user.mention}",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    await log_ticketu(interaction.guild, interaction.user, kanal, "Zmieniono nazwę")
+    await interaction.followup.send("✅ Gotowe.", ephemeral=True)
+
+
+class DodajOsobeTicketModal(discord.ui.Modal, title="Dodaj osobę do ticketu"):
+  osoba_input = discord.ui.TextInput(
+      label="Osoba (ping lub ID użytkownika)",
+      placeholder="np. 123456789012345678",
+      required=True,
+      max_length=120,
+  )
+
+  async def on_submit(self, interaction: discord.Interaction):
+    kanal = interaction.channel
+    if not czy_zarzad(interaction.user) or not isinstance(
+        kanal, (discord.TextChannel, discord.Thread)
+    ):
+      await interaction.response.send_message("❌ Brak uprawnień.", ephemeral=True)
+      return
+    members = wyodrebnij_wielu_czlonkow(self.osoba_input.value, interaction.guild)
+    if not members:
+      await interaction.response.send_message(
+          "❌ Nie znaleziono użytkownika (podaj ping lub ID).", ephemeral=True
+      )
+      return
+    target = members[0]
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+      if isinstance(kanal, discord.Thread):
+        await kanal.add_user(target)
+      else:
+        await kanal.set_permissions(
+            target,
+            view_channel=True,
+            send_messages=True,
+            read_message_history=True,
+            attach_files=True,
+        )
+    except discord.HTTPException:
+      await interaction.followup.send("❌ Nie udało się dodać osoby.", ephemeral=True)
+      return
+    # Dodana osoba dostaje ping, żeby wiedziała o tickecie
+    await kanal.send(
+        f"➕ Dodano {target.mention} do ticketu przez {interaction.user.mention}",
+        allowed_mentions=discord.AllowedMentions(
+            users=[target], roles=False, everyone=False
+        ),
+    )
+    await log_ticketu(interaction.guild, interaction.user, kanal, "Dodano osobę")
+    await interaction.followup.send("✅ Gotowe.", ephemeral=True)
+
+
+# --- 4. DYWANIKI ---
+_stary_rodzaj_logu = rodzaj_logu
+
+
+def rodzaj_logu(komenda: str) -> str | None:
+  if komenda.lower() in ("dywanik", "ndywanik"):
+    return "kadry"
+  return _stary_rodzaj_logu(komenda)
+
+
+async def wyslij_dywanik(
+    interaction: discord.Interaction,
+    komenda: str,
+    osoby: str,
+    powod: str,
+    wzywa_zarzad: bool,
+    kanal: discord.TextChannel | None,
+):
+  if not czy_zarzad(interaction.user) or not interaction.guild:
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może wzywać na dywanik.", ephemeral=True
+    )
+    return
+  members = wyodrebnij_wielu_czlonkow(osoby, interaction.guild)
+  if not members:
+    await interaction.response.send_message(
+        "❌ Nie rozpoznano żadnych osób. Wklej pingi `@osoba` lub ID.",
+        ephemeral=True,
+    )
+    return
+  docelowy = kanal or interaction.channel
+  await interaction.response.defer(ephemeral=True)
+
+  # Wzywający jest tylko w embedzie (bez powiadomienia)
+  wzywa = (
+      f"<@&{ROL_PING_ZARZAD_ID}>" if wzywa_zarzad else interaction.user.mention
+  )
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × DYWANIK",
+      description=(
+          "📢 **WEZWANIE NA DYWANIK**\n"
+          f"{LINIA_SZEROKA}\n"
+          + "\n".join(f"🪪 · {format_ping_i_nick(m)}" for m in members)
+          + f"\n\n📝 · **Powód:** **{czysta_wartosc_kodu(powod)}**\n\n"
+          "📋 **DODATKOWE INFORMACJE**\n"
+          f"{LINIA_SZEROKA}\n"
+          f"👑 · **Wzywa:** {wzywa}"
+      ),
+      color=KOLOR_LSC_CZERWONY,
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+  wymus_max_szerokosc_embeda(embed)
+
+  try:
+    # Ghost ping wezwanych, tak jak przy plusach i minusach
+    ping = await docelowy.send(
+        content=zbuduj_pingi_pracownikow(members),
+        allowed_mentions=discord.AllowedMentions(
+            users=True, roles=False, everyone=False
+        ),
+    )
+    asyncio.create_task(_usun_wiadomosc_po_czasie(ping))
+    await docelowy.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+  except discord.HTTPException:
+    await interaction.followup.send(
+        "❌ Bot nie może wysłać wiadomości na tym kanale.", ephemeral=True
+    )
+    return
+
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      komenda,
+      f"Wezwani: {' '.join(m.mention for m in members)} | Wzywa: {wzywa}"
+      f" | Powód: `{czysta_wartosc_kodu(powod)}`",
+  )
+  await interaction.followup.send(
+      f"✅ Wysłano wezwanie na {docelowy.mention}.", ephemeral=True
+  )
+
+
+@bot.tree.command(name="dywanik", description="[Zarząd] Wezwij na dywanik")
+@app_commands.describe(
+    osoby="Pingi lub ID wzywanych osób",
+    powod="Powód wezwania",
+    wzywa="Kto wzywa",
+    kanal="Kanał (domyślnie obecny)",
+)
+@app_commands.choices(
+    wzywa=[
+        app_commands.Choice(name="Ja", value="ja"),
+        app_commands.Choice(name="Zarząd", value="zarzad"),
+    ]
+)
+async def dywanik_cmd(
+    interaction: discord.Interaction,
+    osoby: str,
+    powod: str,
+    wzywa: app_commands.Choice[str],
+    kanal: discord.TextChannel | None = None,
+):
+  await wyslij_dywanik(
+      interaction, "dywanik", osoby, powod, wzywa.value == "zarzad", kanal
+  )
+
+
+@bot.tree.command(name="ndywanik", description="[Zarząd] Dywanik, wzywa Zarząd")
+@app_commands.describe(
+    osoby="Pingi lub ID wzywanych osób",
+    powod="Powód wezwania",
+    kanal="Kanał (domyślnie obecny)",
+)
+async def ndywanik_cmd(
+    interaction: discord.Interaction,
+    osoby: str,
+    powod: str,
+    kanal: discord.TextChannel | None = None,
+):
+  await wyslij_dywanik(interaction, "ndywanik", osoby, powod, True, kanal)
+# <<< ZMIANY-LSC-KONIEC
+
+
 if __name__ == "__main__":
   keep_alive()
   token = os.getenv("DISCORD_TOKEN") or ""
