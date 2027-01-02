@@ -7215,6 +7215,78 @@ async def ndywanik_cmd(
     kanal: discord.TextChannel | None = None,
 ):
   await wyslij_dywanik(interaction, "ndywanik", osoby, powod, True, kanal)
+
+
+# --- 5. /cofnij minus ---
+cofnij_grupa = app_commands.Group(name="cofnij", description="[Zarząd] Cofanie kar")
+
+
+@cofnij_grupa.command(name="minus", description="[Zarząd] Cofnij minus pracownikowi")
+@app_commands.describe(
+    osoba="Pracownik, któremu cofasz minusy",
+    powod="Powód cofnięcia",
+    ilosc="Liczba minusów do cofnięcia (domyślnie 1)",
+)
+async def cofnij_minus_cmd(
+    interaction: discord.Interaction,
+    osoba: discord.Member,
+    powod: str,
+    ilosc: app_commands.Range[int, 1, 3] = 1,
+):
+  if not czy_zarzad(interaction.user) or not interaction.guild:
+    await interaction.response.send_message(
+        "❌ Tylko **Zarząd LSC** może cofać minusy.", ephemeral=True
+    )
+    return
+  await interaction.response.defer(ephemeral=True)
+
+  przed = sprawdz_obecny_poziom_minusa(osoba)
+  ok, nowy, etykieta, status = await cofnij_minus_pracownikowi(
+      interaction.guild, osoba, interaction.user, ilosc=ilosc
+  )
+  osoba_info = format_ping_i_nick(osoba)
+  if not ok:
+    await interaction.followup.send(
+        f"⚠️ Nie cofnięto minusa dla {osoba_info}: **{status}**.", ephemeral=True
+    )
+    return
+
+  powod_czysty = czysta_wartosc_kodu(powod)
+  embed = discord.Embed(
+      title="🔧 LSC 🔧 | OsloRP × COFNIĘCIE MINUSA",
+      description=(
+          "👤 **INFORMACJE O PRACOWNIKU**\n"
+          f"{LINIA_SZEROKA}\n"
+          f"🪪 · **Pracownik:** {osoba_info}\n"
+          f"↩️ · **Cofnięto Minusów:** `{przed - nowy}`\n"
+          f"🔻 · **Próg Minusów:** `{przed}/3` → **`{etykieta}`**\n"
+          f"📝 · **Powód Cofnięcia:** **{powod_czysty}**\n\n"
+          "📋 **DODATKOWE INFORMACJE**\n"
+          f"{LINIA_SZEROKA}\n"
+          f"👑 · **Cofnął:** {format_tylko_ping(interaction.user)}"
+      ),
+      color=KOLOR_LSC_ZIELONY,
+      timestamp=datetime.now(timezone.utc),
+  )
+  embed.set_footer(text="© 2026 🔧 LSC 🔧 | OsloRP × System Kadrowy")
+  await wyslij_do_kanalu_pmp(
+      interaction.guild,
+      embed=embed,
+      ghost_ping_content=zbuduj_pingi_pracownikow([osoba]),
+  )
+  await wyslij_log_komendy(
+      interaction.guild,
+      interaction.user,
+      "cofnij minus",
+      f"Osoba: {osoba_info} | Próg: `{przed}/3` -> `{etykieta}` | Powód:"
+      f" `{powod_czysty}`",
+  )
+  await interaction.followup.send(
+      f"✅ {status} dla {osoba_info}.", ephemeral=True
+  )
+
+
+bot.tree.add_command(cofnij_grupa)
 # <<< ZMIANY-LSC-KONIEC
 
 
