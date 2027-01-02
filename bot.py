@@ -7109,7 +7109,7 @@ async def wyslij_dywanik(
     interaction: discord.Interaction,
     komenda: str,
     osoby: str,
-    powod: str,
+    powod: str | None,
     wzywa_zarzad: bool,
     kanal: discord.TextChannel | None,
 ):
@@ -7135,10 +7135,13 @@ async def wyslij_dywanik(
   embed = discord.Embed(
       title="🔧 LSC 🔧 | OsloRP × DYWANIK",
       description=(
-          "📢 **WEZWANIE NA DYWANIK**\n"
+          ("📢 **Po spotkaniu zostają te osoby:**\n" if powod is None
+             else "📢 **WEZWANIE NA DYWANIK**\n")
+          +
           f"{LINIA_SZEROKA}\n"
           + "\n".join(f"🪪 · {format_ping_i_nick(m)}" for m in members)
-          + f"\n\n📝 · **Powód:** **{czysta_wartosc_kodu(powod)}**\n\n"
+          + (f"\n\n📝 · **Powód:** **{czysta_wartosc_kodu(powod)}**" if powod else "")
+          + "\n\n"
           "📋 **DODATKOWE INFORMACJE**\n"
           f"{LINIA_SZEROKA}\n"
           f"👑 · **Wzywa:** {wzywa}"
@@ -7170,7 +7173,7 @@ async def wyslij_dywanik(
       interaction.user,
       komenda,
       f"Wezwani: {' '.join(m.mention for m in members)} | Wzywa: {wzywa}"
-      f" | Powód: `{czysta_wartosc_kodu(powod)}`",
+      + (f" | Powód: `{czysta_wartosc_kodu(powod)}`" if powod else ""),
   )
   await interaction.followup.send(
       f"✅ Wysłano wezwanie na {docelowy.mention}.", ephemeral=True
@@ -7202,19 +7205,17 @@ async def dywanik_cmd(
   )
 
 
-@bot.tree.command(name="ndywanik", description="[Zarząd] Dywanik, wzywa Zarząd")
+@bot.tree.command(name="ndywanik", description="[Zarząd] Po spotkaniu zostają te osoby")
 @app_commands.describe(
-    osoby="Pingi lub ID wzywanych osób",
-    powod="Powód wezwania",
+    osoby="Pingi lub ID osób, które zostają",
     kanal="Kanał (domyślnie obecny)",
 )
 async def ndywanik_cmd(
     interaction: discord.Interaction,
     osoby: str,
-    powod: str,
     kanal: discord.TextChannel | None = None,
 ):
-  await wyslij_dywanik(interaction, "ndywanik", osoby, powod, True, kanal)
+  await wyslij_dywanik(interaction, "ndywanik", osoby, None, True, kanal)
 
 
 # --- 5. /cofnij minus ---
